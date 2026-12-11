@@ -16,8 +16,107 @@ public class PureTests
     [InlineData("tab\there", "tab_here")]
     public void SanitizeName(string input, string expected) => Assert.Equal(expected, Pure.SanitizeName(input));
 
+    [Theory]
+    [InlineData("a\u202Etxt.exe", "a_txt.exe")]       // bidi override
+    [InlineData("a\u2066b\u2069\u200E\u200F", "a_b___")]
+    [InlineData("x\u0085y\u007F", "x_y_")]           // C1 / DEL
+    [InlineData("COM\u00B9", "_COM\u00B9")]
+    [InlineData("lpt\u00B3.txt", "_lpt\u00B3.txt")]
+    [InlineData("CON .txt", "_CON .txt")]
+    [InlineData("con.txt.", "_con.txt")]
+    public void SanitizeNameStripsControlsAndReservedVariants(string input, string expected) => Assert.Equal(expected, Pure.SanitizeName(input));
+
     [Fact]
     public void SanitizeNameTruncatesLongNames() => Assert.True(Pure.SanitizeName(new string('x', 400)).Length <= 240);
+
+    [Fact]
+    public void SanitizeNameTruncationKeepsSurrogatePairsWhole()
+    {
+        var s = Pure.SanitizeName(new string('x', 239) + "\U0001F600" + "tail");
+        Assert.Equal(239, s.Length);
+        Assert.DoesNotContain(s, char.IsSurrogate);
+    }
+
+    [Fact]
+    public void FileTimeBeforeEpochIsZero()
+    {
+        Assert.Equal(0, Pure.ToFileTime(default));
+        Assert.Equal(0, Pure.ToFileTime(new DateTimeOffset(1600, 12, 31, 0, 0, 0, TimeSpan.Zero)));
+        Assert.Equal(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero).ToFileTime(), Pure.ToFileTime(new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+    }
+
+    [Theory]
+    [InlineData("https://example.com", true)]
+    [InlineData("http://localhost:8787", true)]
+    [InlineData("http://127.0.0.1:8787", true)]
+    [InlineData("http://[::1]:8787", true)]
+    [InlineData("http://box.tail1234.ts.net:8787", true)]
+    [InlineData("http://100.64.0.1", true)]
+    [InlineData("http://100.127.255.254", true)]
+    [InlineData("http://100.128.0.1", false)]
+    [InlineData("http://100.63.0.1", false)]
+    [InlineData("http://[fd7a:115c:a1e0::1]", true)]
+    [InlineData("http://[fd7a:115c:a1e1::1]", false)]
+    [InlineData("http://my-server:8787", false)]
+    [InlineData("http://192.168.1.5", false)]
+    [InlineData("http://evil.ts.net.example.com", false)]
+    public void ServerUrlClassification(string url, bool safe) => Assert.Equal(safe, Pure.IsSafeServerUrl(new Uri(url)));
+
+    [Theory]
+    [InlineData("https://docs.google.com/d/1", "https://docs.google.com/d/1")]
+    [InlineData("http://docs.google.com/d/1", "")]
+    [InlineData("file:///c:/windows/system32/calc.exe", "")]
+    [InlineData("https://x/y\r\nIconFile=c:\\evil.dll", "")]
+    [InlineData("not a url", "")]
+    public void ShortcutUrlMustBeCleanHttps(string url, string expected) =>
+        Assert.Equal($"[InternetShortcut]\r\nURL={expected}\r\n", System.Text.Encoding.UTF8.GetString(Pure.ShortcutContent(url)));
+
+    [Theory]
+    [InlineData(@"acct\a.txt", true)]
+    [InlineData(@"acct\sub\..\a.txt", false)]
+    [InlineData(@"..\x", false)]
+    [InlineData(@"C:\Windows\x", false)]
+    [InlineData(@"\Windows\x", false)]
+    [InlineData(@"acct", false)]
+    [InlineData(@"other\a.txt", false)]
+    public void PendingOpPathsMustStayInAccountFolder(string rel, bool ok) => Assert.Equal(ok, Pure.IsSafeRel(@"C:\root", "acct", rel));
+
+    [Fact]
+    public void IsUnderAnyMatchesWholeFolders()
+    {
+        Assert.True(Pure.IsUnderAny(@"C:\Users\me\OneDrive\app\x.exe", [null, @"C:\Users\me\OneDrive"]));
+        Assert.False(Pure.IsUnderAny(@"C:\Users\me\OneDrive2\x.exe", [@"C:\Users\me\OneDrive"]));
+        Assert.False(Pure.IsUnderAny(@"C:\x.exe", [null, ""]));
+    }
+
+    [Fact]
+    public void PathHasLinkDetectsSymlinkedFileAndFolder()
+    {
+        var root = Directory.CreateTempSubdirectory("syzygy-links").FullName;
+        try
+        {
+            var outside = Directory.CreateTempSubdirectory("syzygy-outside").FullName;
+            File.WriteAllText(Path.Combine(outside, "secret.txt"), "x");
+            Directory.CreateDirectory(Path.Combine(root, "real"));
+            File.WriteAllText(Path.Combine(root, "real", "a.txt"), "x");
+            try
+            {
+                Directory.CreateSymbolicLink(Path.Combine(root, "dirlink"), outside);
+                File.CreateSymbolicLink(Path.Combine(root, "filelink.txt"), Path.Combine(outside, "secret.txt"));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { return; } // symlinks not permitted here
+
+            Assert.False(Pure.PathHasLink(root, Path.Combine(root, "real", "a.txt")));
+            Assert.False(Pure.PathHasLink(root, Path.Combine(root, "real", "not-yet.txt")));
+            Assert.True(Pure.PathHasLink(root, Path.Combine(root, "dirlink")));
+            Assert.True(Pure.PathHasLink(root, Path.Combine(root, "dirlink", "secret.txt"))); // via the folder link
+            Assert.True(Pure.PathHasLink(root, Path.Combine(root, "filelink.txt")));
+            Assert.True(Pure.PathHasLink(root, Path.Combine(outside, "secret.txt")));          // not under root at all
+            Assert.False(Cf.IsPlaceholder(Path.Combine(root, "dirlink"), File.GetAttributes(Path.Combine(root, "dirlink"))));
+            Directory.Delete(outside, true);
+        }
+        finally { Directory.Delete(root, true); }
+    }
 
     [Fact]
     public void UniqueNameAddsCounterBeforeExtension()

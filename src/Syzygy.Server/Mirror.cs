@@ -9,12 +9,13 @@ public sealed class Mirror(Db db)
     const string MarkerFile = ".syzygy-mirror";
     sealed record Entry(string Rel, string? Version, bool IsFolder);
 
-    /// <summary>Returns a status line. Throws on failure; the cursor is then left untouched so the next run retries.</summary>
-    public async Task<string> RunAsync(string accountId, string target, ICloudDrive drive, CancellationToken ct)
+    /// <summary>Returns a status line. <paramref name="confirmed"/> (Run now) allows a mass delete. Throws on failure; the cursor is then left untouched so the next run retries.</summary>
+    public async Task<string> RunAsync(string accountId, string target, ICloudDrive drive, CancellationToken ct, bool confirmed = false)
     {
         var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         try { Directory.CreateDirectory(root); }
         catch (Exception e) { throw new IOException($"Cannot create target folder: {e.Message}", e); }
+        if (IsLink(root)) throw new IOException("Target folder is a symlink or reparse point; refusing to follow it.");
 
         // Mirroring deletes anything not in the cloud, so only ever take over an empty folder or one this account already owns.
         var marker = Path.Combine(root, MarkerFile);
@@ -38,10 +39,17 @@ public sealed class Mirror(Db db)
         long bytes = 0;
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
+        // Every write/move/delete goes through here, so a symlink planted inside the target can never redirect it.
         string Resolve(string rel)
         {
             var full = Path.GetFullPath(Path.Combine(root, rel));
             if (!full.StartsWith(root + Path.DirectorySeparatorChar, cmp)) throw new IOException($"Path escapes target: {rel}");
+            var cur = root;
+            foreach (var part in full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar))
+            {
+                cur = Path.Combine(cur, part);
+                if (IsLink(cur)) throw new IOException($"Refusing to follow symlink or reparse point: {rel}");
+            }
             return full;
         }
 
@@ -57,6 +65,7 @@ public sealed class Mirror(Db db)
 
         string Unique(string parentRel, string name, bool folder, string id, HashSet<string> deletedIds)
         {
+            if (parentRel == "" && Reserved(name)) name = "_" + name;
             var ext = folder ? "" : Path.GetExtension(name);
             var stem = name[..^ext.Length];
             for (var n = 1; ; n++)
@@ -88,9 +97,17 @@ public sealed class Mirror(Db db)
             finally { File.Delete(tmp); }
         }
 
+        var deletedIds = cs.DeletedIds.ToHashSet();
+        var upserted = cs.Upserts.Select(u => u.Id).ToHashSet();
+        if (cs.FullResync && items.Count > 0 && upserted.All(i => i == rootId))
+            return "Refused: cloud returned an empty listing";
+        var gone = items.Keys.Where(k => deletedIds.Contains(k) || cs.FullResync && !upserted.Contains(k)).ToHashSet();
+        foreach (var k in gone.ToList()) if (items[k].IsFolder) gone.UnionWith(Descendants(items[k].Rel));
+        if (!confirmed && items.Count >= 100 && gone.Count * 2 > items.Count)
+            return $"Refused: would delete {gone.Count} of {items.Count} items \u2014 click Run now to confirm";
+
         try
         {
-            var deletedIds = cs.DeletedIds.ToHashSet();
             var seen = new HashSet<string>();
 
             // Upserts first so a folder's children can be moved out before the folder itself is deleted.
@@ -206,6 +223,16 @@ public sealed class Mirror(Db db)
             else if (isDir && !isLink) removed += Sweep(path, childRel, expected);
         }
         return removed;
+    }
+
+    static bool Reserved(string name) =>
+        name.Equals(TmpDir, StringComparison.OrdinalIgnoreCase) || name.Equals(MarkerFile, StringComparison.OrdinalIgnoreCase);
+
+    // Attributes is -1 for a missing path, so check it before testing the flag.
+    static bool IsLink(string path)
+    {
+        var i = new FileInfo(path);
+        return i.LinkTarget is not null || (int)i.Attributes != -1 && i.Attributes.HasFlag(FileAttributes.ReparsePoint);
     }
 
     /// <summary>Makes a cloud name safe as one path segment on Linux and Windows/SMB.</summary>

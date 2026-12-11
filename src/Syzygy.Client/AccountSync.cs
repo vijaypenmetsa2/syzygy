@@ -367,6 +367,11 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     {
         var src = Full(from.RelPath);
         var dst = Full(to.RelPath);
+        if (Pure.PathHasLink(SyncRoot, src) || Pure.PathHasLink(SyncRoot, dst))
+        {
+            Log.Warn($"{Label}: not moving {src} (symlink or junction on the path)");
+            return false;
+        }
         try
         {
             using (CloudFilesHost.OwnOperation(src, dst))
@@ -420,6 +425,11 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     bool TryDeleteLocal(ItemRow r)
     {
         var path = Full(r.RelPath);
+        if (Pure.PathHasLink(SyncRoot, path))
+        {
+            Log.Warn($"{Label}: not deleting {path} (symlink or junction on the path)");
+            return true; // forget the row, leave the disk alone
+        }
         try
         {
             using (CloudFilesHost.OwnOperation(path))
@@ -437,6 +447,8 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
                         Write.QueueUpload(r.RelPath, TimeSpan.Zero, r.CloudId, asNew: true);
                         return false;
                     }
+                    var attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly); // .url placeholders are read-only
                     File.Delete(path);
                 }
             }

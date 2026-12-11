@@ -171,6 +171,7 @@ public static class CloudFilesHost
     }
 
     static readonly ConcurrentDictionary<ActiveFetch, byte> Active = new();
+    static readonly SemaphoreSlim FetchGate = new(8);
 
     // Everything the worker needs, copied out of the callback structs (they are invalid once the callback returns).
     sealed record FetchRequest(CF_CONNECTION_KEY Conn, CF_TRANSFER_KEY Transfer, CF_REQUEST_KEY Request,
@@ -211,12 +212,16 @@ public static class CloudFilesHost
         var chunks = Pure.Chunks(req.Offset, req.Length, req.FileSize).ToList();
         var next = chunks.Count > 0 ? chunks[0].Offset : 0;
         var end = chunks.Count > 0 ? chunks[^1].Offset + chunks[^1].Length : 0;
-        var buffer = new byte[Pure.MaxChunk];
-        var pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        GCHandle pin = default;
+        var gated = false;
         try
         {
             if (chunks.Count == 0) return;
             var ct = af.Cts.Token;
+            await FetchGate.WaitAsync(ct); // bounds the 4 MiB buffers when many files hydrate at once
+            gated = true;
+            var buffer = new byte[Pure.MaxChunk];
+            pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             var (accountId, cloudId) = Cf.ParseIdentity(req.Identity) ?? throw new InvalidOperationException("Unknown file identity");
             var account = _engine?.FindAccount(accountId) ?? throw new InvalidOperationException($"Account {accountId} not active");
             var item = account.GetItem(cloudId) ?? throw new InvalidOperationException("Item not in state db");
@@ -256,7 +261,8 @@ public static class CloudFilesHost
         }
         finally
         {
-            pin.Free();
+            if (pin.IsAllocated) pin.Free();
+            if (gated) FetchGate.Release();
             Active.TryRemove(af, out _);
             af.Cts.Dispose();
         }

@@ -68,6 +68,12 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
                     newRel = d.RootElement.TryGetProperty("newRel", out var n) ? n.GetString() : null;
                     asNew = d.RootElement.TryGetProperty("asNew", out var a) && a.GetBoolean();
                 }
+            if (!Pure.IsSafeRel(SyncRoot, acct.FolderName, r.RelPath) || newRel is not null && !Pure.IsSafeRel(SyncRoot, acct.FolderName, newRel))
+            {
+                Log.Warn($"{Label}: dropped pending {r.Kind} op with an unsafe path");
+                engine.Db.DeleteOp(r.Id);
+                continue;
+            }
             var op = new Op(r.Id, kind, r.RelPath) { CloudId = r.CloudId, NewRel = newRel, AsNew = asNew, Attempts = r.Attempts, Due = r.NextAttemptUtc, Persisted = true };
             lock (_gate) { _ops[op.Id] = op; _index.Add(op); }
         }
@@ -105,7 +111,8 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
             try { a = File.GetAttributes(full); } catch { return; } // already gone
             var isDir = (a & FileAttributes.Directory) != 0;
             if (WriteRules.IsIgnored(Path.GetFileName(rel), a)) return;
-            if (Cf.IsPlaceholder(a))
+            if ((a & FileAttributes.ReparsePoint) != 0 && IsLinked(full)) return;
+            if (Cf.IsPlaceholder(full, a))
             {
                 // Only a write to a hydrated placeholder can be a local edit; creates/renames of placeholders are our own or arrive as callbacks.
                 if (type == WatcherChangeTypes.Changed && !isDir && !Cf.IsDehydrated(a)) QueueUpload(rel, WriteRules.Debounce);
@@ -132,8 +139,9 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
                     FileAttributes a;
                     try { a = File.GetAttributes(path); } catch { continue; }
                     if (WriteRules.IsIgnored(name, a)) continue;
+                    if ((a & FileAttributes.ReparsePoint) != 0 && IsLinked(path)) continue; // never recurse into a junction
                     var isDir = (a & FileAttributes.Directory) != 0;
-                    var ph = Cf.IsPlaceholder(a);
+                    var ph = Cf.IsPlaceholder(path, a);
                     if (isDir && ph) Walk(path, childRel);
                     else if (!ph) QueueUpload(childRel, TimeSpan.Zero); // a plain folder's own op queues its children
                     else if (!isDir && !Cf.IsDehydrated(a) && !Cf.IsInSync(path)) QueueUpload(childRel, TimeSpan.Zero);
@@ -310,13 +318,14 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
         var rel = op.RelPath;
         if (WriteRules.IsIgnoredPath(rel)) return null;
         var full = Full(rel);
+        if (IsLinked(full)) return null;
         if (Directory.Exists(full)) return await UploadFolderAsync(op, rel, full);
         return File.Exists(full) ? await UploadFileAsync(op, rel, full) : null;
     }
 
     async Task<TimeSpan?> UploadFolderAsync(Op op, string rel, string full)
     {
-        var ph = Cf.IsPlaceholder(File.GetAttributes(full));
+        var ph = Cf.IsPlaceholder(full, File.GetAttributes(full));
         if (ph && !op.AsNew && Cf.ReadIdentity(full) is { } id && id.AccountId == Info.Id
             && acct.GetItem(id.CloudId) is { IsFolder: true } known && known.RelPath.Equals(rel, StringComparison.OrdinalIgnoreCase))
             return null; // an ordinary synced folder: its changes arrive as events for the items inside
@@ -363,7 +372,7 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
     async Task<TimeSpan?> UploadFileAsync(Op op, string rel, string full)
     {
         var attrs = File.GetAttributes(full);
-        var ph = Cf.IsPlaceholder(attrs);
+        var ph = Cf.IsPlaceholder(full, attrs);
         ItemRow? target = null; // the cloud item this file is an edit of; null = new item
         (string AccountId, string CloudId)? stray = null; // identity of a placeholder that does not belong at this path
         var revert = false;
@@ -468,8 +477,19 @@ public sealed class WriteSync(SyncEngine engine, AccountSync acct)
         return null;
     }
 
-    static FileStream OpenForUpload(string full) =>
-        new(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
+    FileStream OpenForUpload(string full) =>
+        IsLinked(full) ? throw new IOException($"{full} is a symlink or junction")
+        : new(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
+
+    readonly HashSet<string> _linksLogged = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True (logged once per path) when the item or a folder above it is a symlink/junction: links are never followed.</summary>
+    bool IsLinked(string full)
+    {
+        if (!Pure.PathHasLink(SyncRoot, full)) return false;
+        lock (_linksLogged) if (_linksLogged.Add(full)) Log.Warn($"{Label}: skipping {full} (symlink or junction)");
+        return true;
+    }
 
     /// <summary>
     /// The cloud copy changed since our version: keep the local file as "name (PC conflict).ext" (uploaded as a new item by a

@@ -4,16 +4,20 @@ services:
     # so it can be pasted straight into Dockhand.
     image: ghcr.io/vijaypenmetsa2/syzygy:latest
     restart: unless-stopped
-    # Open the web UI at http://<server-tailscale-name>:8787. Set BIND_ADDRESS to the server's
+    # Open the web UI at http://<server-tailscale-name>:8787. BIND_ADDRESS (required) is the server's
     # Tailscale IP (100.x.y.z) so the port is reachable only over Tailscale, not your LAN.
     ports:
-      - "${BIND_ADDRESS:-0.0.0.0}:8787:8080"
+      - "${BIND_ADDRESS:?Set BIND_ADDRESS to the server's Tailscale IP}:8787:8080"
     # Values come from deploy/.env (docker compose CLI) or from Dockhand stack variables.
     environment:
       SYZYGY_ADMIN_PASSWORD: ${SYZYGY_ADMIN_PASSWORD}
       MS_CLIENT_ID: ${MS_CLIENT_ID:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      # Optional; empty means the server default.
+      SYZYGY_MIRROR_ROOT: ${SYZYGY_MIRROR_ROOT:-}
+      SYZYGY_ALLOWED_HOSTS: ${SYZYGY_ALLOWED_HOSTS:-}
+      SYZYGY_KEYS_DIR: ${SYZYGY_KEYS_DIR:-}
     volumes:
       # Database and encryption keys. A named volume, so it survives redeploys and needs no chown.
       - syzygy-data:/data

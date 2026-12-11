@@ -4,7 +4,7 @@ using Syzygy.Core;
 
 namespace Syzygy.Server;
 
-public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accounts, TokenService tokens, ILogger<MirrorWorker> log) : BackgroundService
+public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accounts, TokenService tokens, Config cfg, ILogger<MirrorWorker> log) : BackgroundService
 {
     readonly SemaphoreSlim _slots = new(2);
     readonly ConcurrentDictionary<string, byte> _busy = new(); // one job per account at a time
@@ -54,8 +54,10 @@ public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accoun
             try
             {
                 var acc = accounts.Get(job.AccountId) ?? throw new InvalidOperationException("Account no longer exists");
+                // Also checked at run time: jobs saved before the mirror root existed must not escape it.
+                if (!cfg.IsUnderMirrorRoot(job.TargetPath)) throw new InvalidOperationException($"Target must be under {cfg.MirrorRoot}; edit the job");
                 var drive = CloudDriveFactory.Create(acc.Kind, new TokenSource(tokens, acc.Id), _http);
-                status = await mirror.RunAsync(acc.Id, job.TargetPath, drive, ct);
+                status = await mirror.RunAsync(acc.Id, job.TargetPath, drive, ct, confirmed: job.Due);
             }
             finally { _slots.Release(); }
         }

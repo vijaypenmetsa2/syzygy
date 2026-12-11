@@ -29,18 +29,73 @@ public class AuthTests : IDisposable
     [Fact]
     public void Config_OnlyAdminPasswordRequired()
     {
-        var c = Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "pw")));
+        var c = Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "test-password-123")));
         Assert.Null(c.MsClientId);
         Assert.Null(c.Google);
         Assert.Equal("/data", c.DataDir);
         Assert.Throws<InvalidOperationException>(() => Config.Load(Env(("MS_CLIENT_ID", "x"))));
     }
 
+    [Theory]
+    [InlineData("short")]
+    [InlineData("11-chars-ok")]
+    [InlineData("replace-with-a-long-random-password")]
+    public void Config_RejectsWeakAdminPassword(string pw) =>
+        Assert.Throws<InvalidOperationException>(() => Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", pw))));
+
+    [Fact]
+    public void Config_OptionalSettings_EmptyMeansUnset()
+    {
+        var c = Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "test-password-123"), ("SYZYGY_MIRROR_ROOT", ""), ("SYZYGY_KEYS_DIR", ""), ("SYZYGY_ALLOWED_HOSTS", "")));
+        Assert.Equal("/mirror", c.MirrorRoot);
+        Assert.Null(c.KeysDir);
+        Assert.Empty(c.AllowedHosts!);
+        Assert.Equal(["a.example", "b.example"], Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "test-password-123"), ("SYZYGY_ALLOWED_HOSTS", "a.example, b.example"))).AllowedHosts!);
+    }
+
+    [Fact]
+    public void MirrorRoot_AcceptsOnlyPathsInside()
+    {
+        var root = Path.Combine(_dir, "mirror");
+        var c = new Config("test-password-123", null, null, _dir, root);
+        Assert.True(c.IsUnderMirrorRoot(Path.Combine(root, "work")));
+        Assert.True(c.IsUnderMirrorRoot(root));
+        Assert.False(c.IsUnderMirrorRoot(root + "-evil"));
+        Assert.False(c.IsUnderMirrorRoot(Path.Combine(root, "..", "other")));
+    }
+
+    [Fact]
+    public void Limiter_ParallelAttempts_CannotExceedLimit()
+    {
+        var l = new FailureLimiter(5, TimeSpan.FromMinutes(10));
+        var ok = 0;
+        Parallel.For(0, 200, _ => { if (l.TryAcquire("k")) Interlocked.Increment(ref ok); });
+        Assert.Equal(5, ok);
+        Assert.True(l.TryAcquire("other"));
+        l.Reset("k");
+        Assert.True(l.TryAcquire("k"));
+    }
+
+    [Fact]
+    public void Limiter_EntriesExpire_AndTableIsCapped()
+    {
+        var now = DateTime.UtcNow;
+        var l = new FailureLimiter(1, TimeSpan.FromMinutes(10), maxKeys: 3, () => now);
+        Assert.True(l.TryAcquire("a"));
+        Assert.False(l.TryAcquire("a"));
+        Assert.True(l.TryAcquire("b"));
+        Assert.True(l.TryAcquire("c"));
+        Assert.False(l.TryAcquire("d")); // full of live keys: fail closed
+        now = now.AddMinutes(11);
+        Assert.True(l.TryAcquire("a"));  // expired entries purged
+        Assert.True(l.TryAcquire("d"));
+    }
+
     [Fact]
     public void Config_GoogleNeedsIdAndSecret()
     {
-        Assert.Null(Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "pw"), ("GOOGLE_CLIENT_ID", "i"))).Google);
-        Assert.NotNull(Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "pw"), ("GOOGLE_CLIENT_ID", "i"), ("GOOGLE_CLIENT_SECRET", "s"))).Google);
+        Assert.Null(Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "test-password-123"), ("GOOGLE_CLIENT_ID", "i"))).Google);
+        Assert.NotNull(Config.Load(Env(("SYZYGY_ADMIN_PASSWORD", "test-password-123"), ("GOOGLE_CLIENT_ID", "i"), ("GOOGLE_CLIENT_SECRET", "s"))).Google);
     }
 
     // ---- Microsoft device-code state machine ----
@@ -51,7 +106,7 @@ public class AuthTests : IDisposable
         var http = new Fake((r, _) => r.RequestUri!.AbsolutePath.EndsWith("/token") ? polls.Dequeue()
             : (HttpStatusCode.OK, """{"mail":"a@b.c","displayName":"A"}"""));
         var accounts = new Accounts(new Db(_dir), DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_dir, "keys"))));
-        var oauth = new OAuthClient(new Config("pw", "ms-id", null, _dir), new HttpClient(http));
+        var oauth = new OAuthClient(new Config("test-password-123", "ms-id", null, _dir), new HttpClient(http));
         var delays = new List<TimeSpan>();
         var flows = new DeviceFlows(oauth, accounts, new TokenService(accounts, oauth), null, (d, _) => { delays.Add(d); return Task.CompletedTask; });
         return (flows, new DeviceFlow(new("dev", "ABC123", "https://microsoft.com/devicelogin", 900, 5)), accounts, delays);
@@ -99,7 +154,7 @@ public class AuthTests : IDisposable
     public async Task MicrosoftRefresh_HasNoClientSecret_GoogleDoes()
     {
         var http = new Fake((_, _) => (HttpStatusCode.OK, """{"access_token":"a","expires_in":10}"""));
-        var oauth = new OAuthClient(new Config("pw", "ms-id", new Creds("g-id", "g-secret"), _dir), new HttpClient(http));
+        var oauth = new OAuthClient(new Config("test-password-123", "ms-id", new Creds("g-id", "g-secret"), _dir), new HttpClient(http));
         await oauth.RefreshAsync(ProviderKind.OneDrive, "rt");
         await oauth.RefreshAsync(ProviderKind.GoogleDrive, "rt");
         var ms = http.Requests[0].Body;

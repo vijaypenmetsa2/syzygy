@@ -25,7 +25,7 @@ public static class Cf
 
     static FILETIME Ft(DateTimeOffset t)
     {
-        var v = t.ToFileTime();
+        var v = Pure.ToFileTime(t);
         return new FILETIME { dwLowDateTime = unchecked((int)(v & 0xFFFFFFFF)), dwHighDateTime = (int)(v >> 32) };
     }
 
@@ -116,8 +116,8 @@ public static class Cf
 
     const FileAttributes AttrRecall = (FileAttributes)(0x00040000 | 0x00400000); // RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
 
-    /// <summary>Placeholders (and any other reparse point) carry the reparse attribute; plain files do not.</summary>
-    public static bool IsPlaceholder(FileAttributes a) => (a & FileAttributes.ReparsePoint) != 0;
+    /// <summary>Placeholders carry the reparse attribute; plain files do not. Symlinks and junctions are reparse points too but never ours.</summary>
+    public static bool IsPlaceholder(string path, FileAttributes a) => (a & FileAttributes.ReparsePoint) != 0 && !Pure.IsLink(path);
 
     /// <summary>Dehydrated or partially hydrated: cannot hold unsynced local edits.</summary>
     public static bool IsDehydrated(FileAttributes a) => (a & AttrRecall) != 0;

@@ -19,7 +19,7 @@ public static class Log
         Write("INFO", msg);
         lock (Gate)
         {
-            Recent.AddFirst($"{DateTime.Now:HH:mm:ss}  {msg}");
+            Recent.AddFirst($"{DateTime.Now:HH:mm:ss}  {Clean(msg)}");
             if (Recent.Count > 200) Recent.RemoveLast();
         }
     }
@@ -29,8 +29,12 @@ public static class Log
         lock (Gate) return [.. Recent];
     }
 
+    // Cloud names and server error text end up in messages: no CR/LF or bidi tricks may forge log lines.
+    static string Clean(string s) => string.Create(s.Length, s, (span, src) => { for (var i = 0; i < src.Length; i++) span[i] = Pure.IsControl(src[i]) ? ' ' : src[i]; });
+
     static void Write(string level, string msg)
     {
+        msg = Clean(msg);
         lock (Gate)
         {
             try

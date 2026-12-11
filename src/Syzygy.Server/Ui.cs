@@ -14,131 +14,207 @@ public static class Ui
 
     static string KindName(ProviderKind k) => k == ProviderKind.OneDrive ? "OneDrive" : "Google Drive";
 
-    const string Css = """
-        :root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}
-        body{max-width:60rem;margin:0 auto;padding:1rem}
-        header{display:flex;justify-content:space-between;align-items:center}
-        section{margin:2rem 0}
-        table{border-collapse:collapse;width:100%}
-        th,td{text-align:left;padding:.4rem .6rem;border-bottom:1px solid #8886;vertical-align:middle}
-        button,input{font:inherit;padding:.35rem .7rem}
-        button{cursor:pointer}
-        button:disabled{cursor:not-allowed}
-        :focus-visible{outline:3px solid #2563eb;outline-offset:2px}
-        form.inline{display:inline}
-        fieldset{margin:.5rem 0 1rem}
-        label{margin-right:1rem}
-        .code{font-size:1.6rem;font-family:ui-monospace,monospace;letter-spacing:.1em}
-        .note{color:#b45309}
-        .msg{padding:.5rem .8rem;border:1px solid #8886;border-radius:.3rem}
+    public const string AppJs = """
+        document.addEventListener('submit',function(e){var m=e.target.getAttribute&&e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
         """;
 
-    public static string Layout(string title, string body) =>
-        $"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{H(title)} - Syzygy</title><style>{Css}</style></head><body>{body}</body></html>""";
+    const string Css = """
+        :root{color-scheme:dark;--bg:#000;--panel:#1c1c1e;--elev:#2c2c2e;--sep:rgba(255,255,255,.08);--fg:#f5f5f7;--fg2:#98989d;--acc:#0a84ff;--accfill:#0071e3;--red:#ff453a;--redtxt:#ff6961;--grn:#30d158;--org:#ff9f0a;
+        font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable","Segoe UI",system-ui,sans-serif;line-height:1.5;-webkit-text-size-adjust:100%}
+        *{box-sizing:border-box}
+        body{margin:0;background:var(--bg);color:var(--fg);font-size:15px}
+        a{color:var(--acc)}
+        .bar{position:sticky;top:0;z-index:5;background:rgba(11,11,12,.72);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);border-bottom:1px solid var(--sep)}
+        .bar>div{max-width:46rem;margin:0 auto;padding:.5rem 1rem;min-height:3.25rem;display:flex;justify-content:space-between;align-items:center;gap:1rem}
+        .brand{display:flex;align-items:center;gap:.6rem;font-weight:600;font-size:1.05rem;letter-spacing:.01em}
+        main{max-width:46rem;margin:0 auto;padding:1rem 1rem 4rem}
+        h1{font-size:2rem;line-height:1.2;font-weight:700;letter-spacing:-.02em;margin:1.25rem 0 1rem}
+        h2{font-size:1.3rem;font-weight:600;letter-spacing:-.01em;margin:0 0 .6rem}
+        section{margin:2.25rem 0}
+        .sub,small,.hint{color:var(--fg2)}
+        .panel{background:var(--panel);border-radius:14px;overflow:hidden;margin:.6rem 0;padding:0;list-style:none}
+        .pad{padding:1rem}
+        .row{display:flex;align-items:center;gap:.9rem;padding:.8rem 1rem;min-height:3.5rem;flex-wrap:wrap}
+        .row+.row{border-top:1px solid var(--sep)}
+        .row .main{flex:1 1 12rem;min-width:0}
+        .row .title{font-weight:600;overflow-wrap:anywhere}
+        .row .sub{font-size:.875rem;overflow-wrap:anywhere}
+        .row .acts{display:flex;gap:.5rem;align-items:center;margin-left:auto}
+        .ico{flex:none;width:2.5rem;height:2.5rem;border-radius:10px;background:var(--elev);display:grid;place-items:center}
+        .ico svg{width:1.5rem;height:1.5rem}
+        .pill{display:inline-flex;align-items:center;gap:.4rem;font-size:.8rem;font-weight:600;padding:.15rem .6rem;border-radius:999px;background:rgba(152,152,157,.16);color:var(--fg2);white-space:nowrap}
+        .pill::before{content:"";width:.5rem;height:.5rem;border-radius:50%;background:currentColor}
+        .pill.ok{background:rgba(48,209,88,.16);color:var(--grn)}
+        .pill.warn{background:rgba(255,159,10,.16);color:var(--org)}
+        .pill.bad{background:rgba(255,69,58,.16);color:var(--redtxt)}
+        button,input,textarea{font:inherit;color:var(--fg)}
+        button{appearance:none;border:0;border-radius:9px;background:var(--elev);padding:.45rem 1rem;min-height:2.25rem;font-weight:500;cursor:pointer}
+        button:hover:not(:disabled){background:#3a3a3c}
+        button.primary{background:var(--accfill);color:#fff}
+        button.primary:hover:not(:disabled){background:#0a7aff}
+        button.danger{color:var(--redtxt)}
+        button:disabled{opacity:.5;cursor:not-allowed}
+        input[type=text],input[type=password],input[type=number],input:not([type]),textarea{width:100%;background:var(--elev);border:1px solid transparent;border-radius:10px;padding:.6rem .8rem;min-height:2.75rem}
+        textarea{min-height:9rem;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9rem}
+        input::placeholder,textarea::placeholder{color:#8e8e93}
+        input[type=checkbox]{width:1.25rem;height:1.25rem;accent-color:var(--acc);vertical-align:middle;margin-right:.5rem}
+        :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+        input:focus-visible,textarea:focus-visible{outline-offset:0}
+        form.inline{display:inline;margin:0}
+        form{margin:0}
+        fieldset{border:0;margin:0;padding:0;min-width:0}
+        legend{padding:0;float:left;width:100%}
+        .field{display:grid;gap:.35rem;padding:.8rem 1rem;border-top:1px solid var(--sep)}
+        .field label{font-weight:500}
+        .check{display:flex;align-items:center;min-height:2.75rem}
+        .foot{display:flex;gap:.5rem;flex-wrap:wrap;padding:.8rem 1rem;border-top:1px solid var(--sep)}
+        .note{color:var(--org);font-size:.875rem}
+        .msg{padding:.8rem 1rem;border-radius:12px;background:var(--elev);margin:1rem 0}
+        .msg.err{background:rgba(255,69,58,.14);color:#ffb3ae}
+        .card{max-width:24rem;margin:12vh auto 0;text-align:center}
+        .card .panel{text-align:left}
+        .glyph{width:4.5rem;height:4.5rem;margin:0 auto 1rem;border-radius:20px;background:linear-gradient(145deg,#0a84ff,#5e5ce6);display:grid;place-items:center}
+        .glyph svg{width:2.6rem;height:2.6rem}
+        .code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:2rem;font-weight:600;letter-spacing:.25em;padding:.5rem 1.4rem .5rem 1.65rem;border-radius:999px;background:var(--elev);border:1px solid var(--sep);user-select:all}
+        .steps{counter-reset:s;list-style:none;margin:0;padding:0}
+        .steps>li{counter-increment:s;position:relative;padding:.9rem 1rem .9rem 3.4rem}
+        .steps>li+li{border-top:1px solid var(--sep)}
+        .steps>li::before{content:counter(s);position:absolute;left:1rem;top:.9rem;width:1.65rem;height:1.65rem;border-radius:50%;background:var(--accfill);color:#fff;font-size:.85rem;font-weight:600;display:grid;place-items:center}
+        .wait{display:flex;align-items:center;gap:.7rem;color:var(--fg2)}
+        .spin{width:1.1rem;height:1.1rem;border-radius:50%;border:2px solid var(--elev);border-top-color:var(--acc);animation:sp 1s linear infinite}
+        @keyframes sp{to{transform:rotate(360deg)}}
+        @media (prefers-reduced-motion:reduce){.spin{animation:none;border-top-color:var(--elev);border-right-color:var(--acc)}}
+        @media (max-width:600px){button{min-height:2.75rem}.row .acts{width:100%;margin-left:0}.row .acts>*{flex:1}.row .acts button{width:100%}h1{font-size:1.75rem}}
+        """;
+
+    const string Cloud = "M7 18.5a4.25 4.25 0 0 1-.7-8.45A6 6 0 0 1 17.9 9.6 4.45 4.45 0 0 1 17.5 18.5z";
+    static readonly string AppGlyph = $"""<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="12" r="2.2" fill="#fff"/><circle cx="12" cy="12" r="2.2" fill="#fff"/><circle cx="18" cy="12" r="2.2" fill="#fff"/></svg>""";
+    static string Icon(ProviderKind k) => k == ProviderKind.OneDrive
+        ? $"""<span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{Cloud}" fill="#0a84ff"/></svg></span>"""
+        : """<span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 3h7l6 10.4h-7z" fill="#ffd60a"/><path d="M8.5 3 2.5 13.4 6 19.5l6-10.4z" fill="#30d158"/><path d="M6 19.5h12l3.5-6.1h-12z" fill="#0a84ff"/></svg></span>""";
+    const string DeviceIcon = """<span class="ico"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#98989d" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="11" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span>""";
+    static string Pill(string kind, string text) => $"""<span class="pill {kind}">{H(text)}</span>""";
+
+    public static string Layout(string title, string body, string nav = "", string head = "") =>
+        $"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark">{head}<title>{H(title)} - Syzygy</title><style>{Css}</style><script src="/app.js" defer></script></head><body><header class="bar"><div><span class="brand">{AppIconSmall}Syzygy</span>{nav}</div></header>{body}</body></html>""";
+
+    static readonly string AppIconSmall = """<span class="ico" style="width:1.9rem;height:1.9rem;border-radius:8px;background:linear-gradient(145deg,#0a84ff,#5e5ce6)"><svg viewBox="0 0 24 24" aria-hidden="true" style="width:1.2rem;height:1.2rem" fill="#fff"><circle cx="6" cy="12" r="2.2"/><circle cx="12" cy="12" r="2.2"/><circle cx="18" cy="12" r="2.2"/></svg></span>""";
 
     public static string Login(string csrf, string? error) => Layout("Sign in", $"""
-        <main><h1>Syzygy</h1>
-        {(error is null ? "" : $"<p class=\"msg\" role=\"alert\">{H(error)}</p>")}
+        <main class="card"><div class="glyph">{AppGlyph}</div><h1 style="margin-top:0">Syzygy</h1>
+        {(error is null ? "" : $"<p class=\"msg err\" role=\"alert\">{H(error)}</p>")}
         <form method="post" action="/login">{csrf}
-        <p><label for="pw">Admin password</label> <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus></p>
-        <p><button type="submit">Sign in</button></p></form></main>
+        <div class="panel"><div class="pad" style="display:grid;gap:.5rem"><label for="pw">Admin password</label>
+        <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus></div></div>
+        <button class="primary" type="submit" style="width:100%;margin-top:.6rem">Sign in</button></form></main>
         """);
 
     public static string Error(string message) => Layout("Error", $"""
-        <main><h1>Something went wrong</h1><p role="alert">{H(message)}</p><p><a href="/">Back to Syzygy</a></p></main>
+        <main><h1>Something went wrong</h1><p class="msg err" role="alert">{H(message)}</p><p><a href="/">Back to Syzygy</a></p></main>
         """);
 
-    public static string DeviceWait(DeviceFlow f) => $"""
-        <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{(f.Status == "failed" ? "" : "<meta http-equiv=\"refresh\" content=\"3\">")}<title>Add OneDrive account - Syzygy</title><style>{Css}</style></head><body>
+    public static string DeviceWait(DeviceFlow f) => Layout("Add OneDrive account", $"""
         <main><h1>Add OneDrive account</h1>
-        <ol><li>Open <a href="{H(f.Code.VerificationUri)}" target="_blank" rel="noopener">{H(f.Code.VerificationUri)}</a> (opens in a new tab).</li>
+        <ol class="panel steps"><li>Open <a href="{H(f.Code.VerificationUri)}" target="_blank" rel="noopener">{H(f.Code.VerificationUri)}</a> (opens in a new tab).</li>
         <li>Enter this code:
         <p><strong class="code" id="usercode" aria-label="Sign-in code">{H(f.Code.UserCode)}</strong></p>
-        <p><input readonly value="{H(f.Code.UserCode)}" aria-label="Sign-in code, select to copy" onfocus="this.select()" size="14"></p></li>
+        <p><input readonly value="{H(f.Code.UserCode)}" aria-label="Sign-in code, select to copy" size="14" style="max-width:14rem"></p></li>
         <li>Sign in and approve access.</li></ol>
-        <p>The code expires at {f.ExpiresUtc:HH:mm} UTC.</p>
-        {(f.Status == "failed" ? $"<p class=\"msg\" role=\"alert\">{H(f.Error)}</p><p><a href=\"/\">Back to Syzygy</a></p>" : "<p role=\"status\">Waiting for you to finish signing in\u2026 This page refreshes by itself.</p><p><a href=\"/\">Cancel</a></p>")}
-        </main></body></html>
-        """;
+        <p class="sub">The code expires at {f.ExpiresUtc:HH:mm} UTC.</p>
+        {(f.Status == "failed" ? $"<p class=\"msg err\" role=\"alert\">{H(f.Error)}</p><p><a href=\"/\">Back to Syzygy</a></p>" : "<p class=\"wait\" role=\"status\"><span class=\"spin\" aria-hidden=\"true\"></span>Waiting for you to finish signing in\u2026 This page refreshes by itself.</p><p><a href=\"/\">Cancel</a></p>")}
+        </main>
+        """, head: f.Status == "failed" ? "" : "<meta http-equiv=\"refresh\" content=\"3\">");
 
     public static string GooglePaste(string csrf, string authUrl, string? error) => Layout("Add Google Drive account", $"""
         <main><h1>Add Google Drive account</h1>
-        <ol><li><a href="{H(authUrl)}" target="_blank" rel="noopener">Open this link and approve access</a> (opens in a new tab).</li>
+        {(error is null ? "" : $"<p class=\"msg err\" role=\"alert\">{H(error)}</p>")}
+        <ol class="panel steps"><li><a href="{H(authUrl)}" target="_blank" rel="noopener">Open this link and approve access</a> (opens in a new tab).</li>
         <li>Your browser will then show a "can't connect" or "site can't be reached" page. That's expected. Copy the whole address from the address bar and paste it here.</li></ol>
         <form method="post" action="/auth/google/finish">{csrf}
-        <p><label for="pasted">Address from the address bar</label></p>
-        <p><textarea id="pasted" name="pasted" rows="4" cols="60" required autocomplete="off" spellcheck="false"></textarea></p>
-        <p><button type="submit">Submit</button> <a href="/">Cancel</a></p></form></main>
+        <div class="panel pad" style="display:grid;gap:.5rem"><label for="pasted">Address from the address bar</label>
+        <textarea id="pasted" name="pasted" rows="6" cols="60" required autocomplete="off" spellcheck="false"></textarea></div>
+        <p><button class="primary" type="submit">Submit</button> <a href="/" style="margin-left:.75rem">Cancel</a></p></form></main>
         """);
+
+    static string Row(string icon, string title, string sub, string pill, string acts) =>
+        $"""<li class="row">{icon}<div class="main"><div class="title">{title}</div><div class="sub">{sub}</div></div>{pill}<div class="acts">{acts}</div></li>""";
 
     public static string Home(string csrf, Config cfg, OAuthClient oauth, List<Account> accounts, List<Device> devices,
         List<MirrorJob> jobs, string? newCode, string? message)
     {
         var sb = new StringBuilder();
-        sb.Append($"""<header><h1>Syzygy</h1><form method="post" action="/logout">{csrf}<button type="submit">Sign out</button></form></header><main>""");
+        sb.Append("<main><h1>Syzygy</h1>");
         if (message is not null) sb.Append($"<p class=\"msg\" role=\"status\">{H(message)}</p>");
 
         // Accounts
-        sb.Append("""<section aria-labelledby="h-acc"><h2 id="h-acc">Accounts</h2><div>""");
+        sb.Append("""<section aria-labelledby="h-acc"><h2 id="h-acc">Accounts</h2>""");
+        if (accounts.Count == 0) sb.Append("<p class=\"sub\">No accounts yet.</p>");
+        else
+        {
+            sb.Append("<ul class=\"panel\">");
+            foreach (var a in accounts)
+            {
+                var label = $"{KindName(a.Kind)} {a.Email}";
+                var acts = "";
+                if (a.ReauthRequired)
+                    acts += $"""<form class="inline" method="post" action="/auth/{OAuthClient.Slug(a.Kind)}/start">{csrf}<button type="submit" class="primary" aria-label="Reconnect {H(label)}"{(oauth.IsConfigured(a.Kind) ? "" : " disabled")}>Reconnect</button></form>""";
+                acts += $"""<form class="inline" method="post" action="/accounts/remove" data-confirm="Remove {H(label)}? Its mirror job will stop.">{csrf}<input type="hidden" name="id" value="{H(a.Id)}"><button type="submit" class="danger" aria-label="Remove {H(label)}">Remove</button></form>""";
+                sb.Append(Row(Icon(a.Kind), H(a.DisplayName), $"{KindName(a.Kind)} &middot; {H(a.Email)}",
+                    a.ReauthRequired ? Pill("warn", "Sign-in expired") : Pill("ok", "Connected"), acts));
+            }
+            sb.Append("</ul>");
+        }
+        sb.Append("<ul class=\"panel\">");
         foreach (var k in new[] { ProviderKind.OneDrive, ProviderKind.GoogleDrive })
         {
             var ok = oauth.IsConfigured(k);
             var id = "why-" + OAuthClient.Slug(k);
-            sb.Append($"""<form class="inline" method="post" action="/auth/{OAuthClient.Slug(k)}/start">{csrf}<button type="submit"{(ok ? "" : $" disabled aria-describedby=\"{id}\"")}>Add {KindName(k)}</button></form> """);
-            if (!ok)
-                sb.Append($"""<span id="{id}" class="note">{(k == ProviderKind.OneDrive ? "MS_CLIENT_ID" : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")} not set on the server.</span> """);
+            var sub = ok ? "Sign in to add another account" : $"<span id=\"{id}\" class=\"note\">{(k == ProviderKind.OneDrive ? "MS_CLIENT_ID" : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")} not set on the server.</span>";
+            sb.Append(Row(Icon(k), $"Add {KindName(k)}", sub, "",
+                $"""<form class="inline" method="post" action="/auth/{OAuthClient.Slug(k)}/start">{csrf}<button type="submit"{(ok ? "" : $" disabled aria-describedby=\"{id}\"")}>Add {KindName(k)}</button></form>"""));
         }
-        sb.Append("</div>");
-        if (accounts.Count == 0) sb.Append("<p>No accounts yet.</p>");
-        else
-        {
-            sb.Append("<table><thead><tr><th scope=\"col\">Provider</th><th scope=\"col\">Account</th><th scope=\"col\">Status</th><th scope=\"col\">Actions</th></tr></thead><tbody>");
-            foreach (var a in accounts)
-            {
-                var label = $"{KindName(a.Kind)} {a.Email}";
-                sb.Append($"<tr><td>{KindName(a.Kind)}</td><td>{H(a.DisplayName)} ({H(a.Email)})</td><td>{(a.ReauthRequired ? "<span class=\"note\">Sign-in expired</span>" : "Connected")}</td><td>");
-                if (a.ReauthRequired)
-                    sb.Append($"""<form class="inline" method="post" action="/auth/{OAuthClient.Slug(a.Kind)}/start">{csrf}<button type="submit" aria-label="Reconnect {H(label)}"{(oauth.IsConfigured(a.Kind) ? "" : " disabled")}>Reconnect</button></form> """);
-                sb.Append($"""<form class="inline" method="post" action="/accounts/remove" onsubmit="return confirm('Remove this account from Syzygy?')">{csrf}<input type="hidden" name="id" value="{H(a.Id)}"><button type="submit" aria-label="Remove {H(label)}">Remove</button></form></td></tr>""");
-            }
-            sb.Append("</tbody></table>");
-        }
-        sb.Append("</section>");
+        sb.Append("</ul></section>");
 
         // Devices
-        sb.Append($"""<section aria-labelledby="h-dev"><h2 id="h-dev">Devices</h2><form method="post" action="/devices/code">{csrf}<button type="submit">Generate pairing code</button></form>""");
+        sb.Append($"""<section aria-labelledby="h-dev"><h2 id="h-dev">Devices</h2>""");
         if (newCode is not null)
-            sb.Append($"""<p role="status">Pairing code (valid 10 minutes, single use): <strong class="code">{H(newCode)}</strong></p>""");
-        if (devices.Count == 0) sb.Append("<p>No devices paired.</p>");
+            sb.Append($"""<p class="msg" role="status">Pairing code (valid 10 minutes, single use):<br><strong class="code">{H(newCode)}</strong></p>""");
+        if (devices.Count == 0) sb.Append("<p class=\"sub\">No devices paired.</p>");
         else
         {
-            sb.Append("<table><thead><tr><th scope=\"col\">Name</th><th scope=\"col\">Paired</th><th scope=\"col\">Last seen</th><th scope=\"col\">Actions</th></tr></thead><tbody>");
+            sb.Append("<ul class=\"panel\">");
             foreach (var d in devices)
-                sb.Append($"""<tr><td>{H(d.Name)}</td><td>{Ts(d.CreatedUtc)}</td><td>{Ts(d.LastSeenUtc)}</td><td><form class="inline" method="post" action="/devices/revoke" onsubmit="return confirm('Revoke this device?')">{csrf}<input type="hidden" name="id" value="{H(d.Id)}"><button type="submit" aria-label="Revoke {H(d.Name)}">Revoke</button></form></td></tr>""");
-            sb.Append("</tbody></table>");
+                sb.Append(Row(DeviceIcon, H(d.Name), $"Paired {Ts(d.CreatedUtc)} &middot; Last seen {Ts(d.LastSeenUtc)}", "",
+                    $"""<form class="inline" method="post" action="/devices/revoke" data-confirm="Revoke {H(d.Name)}? It will be signed out.">{csrf}<input type="hidden" name="id" value="{H(d.Id)}"><button type="submit" class="danger" aria-label="Revoke {H(d.Name)}">Revoke</button></form>"""));
+            sb.Append("</ul>");
         }
-        sb.Append("</section>");
+        sb.Append($"""<form method="post" action="/devices/code">{csrf}<button type="submit" class="primary">Generate pairing code</button></form></section>""");
 
         // Mirror jobs
-        sb.Append("""<section aria-labelledby="h-mir"><h2 id="h-mir">Mirror jobs</h2><p>Copy an account's files to a folder on the server's disk on a schedule.</p>""");
-        if (accounts.Count == 0) sb.Append("<p>Add an account first.</p>");
+        sb.Append("""<section aria-labelledby="h-mir"><h2 id="h-mir">Mirror jobs</h2><p class="sub">Copy an account's files to a folder on the server's disk on a schedule.</p>""");
+        if (accounts.Count == 0) sb.Append("<p class=\"sub\">Add an account first.</p>");
         foreach (var a in accounts)
         {
             var j = jobs.FirstOrDefault(x => x.AccountId == a.Id);
             var n = H(a.Id);
+            var pill = j is null ? Pill("", "Not set up")
+                : j.LastStatus?.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) == true ? Pill("bad", "Failed")
+                : j.LastStatus?.StartsWith("Refused", StringComparison.OrdinalIgnoreCase) == true ? Pill("warn", "Needs review")
+                : !j.Enabled ? Pill("", "Paused")
+                : j.LastStatus is null ? Pill("warn", "Not run yet") : Pill("ok", "Healthy");
             sb.Append($"""
-                <form method="post" action="/mirror/save">{csrf}<input type="hidden" name="accountId" value="{n}">
-                <fieldset><legend>{KindName(a.Kind)} - {H(a.Email)}</legend>
-                <p><label for="p-{n}">Target path</label> <input id="p-{n}" name="targetPath" size="40" value="{H(j?.TargetPath)}" placeholder="/data/mirror/work"></p>
-                <p><label for="i-{n}">Interval (minutes)</label> <input id="i-{n}" name="intervalMinutes" type="number" min="1" step="1" value="{j?.IntervalMinutes ?? 15}" required>
-                <label><input type="checkbox" name="enabled" value="1"{(j?.Enabled == true ? " checked" : "")}> Enabled</label></p>
-                <p>Last run: {Ts(j?.LastRunUtc)}. Status: {H(j?.LastStatus ?? "none")}{(j?.Due == true ? ". Run requested." : "")}</p>
-                <button type="submit">Save</button>
-                {(j is null ? "" : """<button type="submit" formaction="/mirror/run" formnovalidate>Run now</button>""")}
+                <form class="panel" method="post" action="/mirror/save">{csrf}<input type="hidden" name="accountId" value="{n}">
+                <fieldset><legend><div class="row">{Icon(a.Kind)}<div class="main"><div class="title">{KindName(a.Kind)}</div><div class="sub">{H(a.Email)}</div></div>{pill}</div></legend>
+                <div class="field"><label for="p-{n}">Target path</label><input id="p-{n}" name="targetPath" type="text" value="{H(j?.TargetPath)}" placeholder="{H(cfg.MirrorRoot)}/work"><small>Must be under {H(cfg.MirrorRoot)}</small></div>
+                <div class="field"><label for="i-{n}">Interval (minutes)</label><input id="i-{n}" name="intervalMinutes" type="number" min="1" step="1" value="{j?.IntervalMinutes ?? 15}" required></div>
+                <div class="field"><label class="check"><input type="checkbox" name="enabled" value="1"{(j?.Enabled == true ? " checked" : "")}> Enabled</label></div>
+                <div class="field"><span class="sub">Last run: {Ts(j?.LastRunUtc)}. Status: {H(j?.LastStatus ?? "none")}{(j?.Due == true ? ". Run requested." : "")}</span></div>
+                <div class="foot"><button type="submit" class="primary">Save</button>
+                {(j is null ? "" : """<button type="submit" formaction="/mirror/run" formnovalidate>Run now</button>""")}</div>
                 </fieldset></form>
                 """);
         }
         sb.Append("</section></main>");
-        return Layout("Home", sb.ToString());
+        return Layout("Home", sb.ToString(), $"""<form method="post" action="/logout">{csrf}<button type="submit">Sign out</button></form>""");
     }
 }

@@ -115,7 +115,7 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
             ApiClient.SetRange(r, offset, length);
             return r;
         }, ct);
-        if (resp.StatusCode == HttpStatusCode.Forbidden && (await resp.Content.ReadAsStringAsync(ct)).Contains("fileNotDownloadable"))
+        if (resp.StatusCode == HttpStatusCode.Forbidden && (await ApiClient.ReadErrorBodyAsync(resp, ct)).Contains("fileNotDownloadable"))
         {
             resp.Dispose();
             throw new InvalidOperationException($"Google native doc {id} has no downloadable bytes");
@@ -141,7 +141,9 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
             return r;
         }, ct);
         await ApiClient.EnsureSuccessAsync(init, ct);
-        var session = init.Headers.Location!.ToString();
+        var session = init.Headers.Location;
+        // The session URL authenticates itself, so chunks go without our token; it must still point at Google.
+        if (!ApiClient.IsTrustedHost(session)) throw new InvalidDataException("Google returned an upload session URL outside googleapis.com");
 
         for (long pos = 0; ;)
         {
@@ -152,7 +154,7 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
                 var r = new HttpRequestMessage(HttpMethod.Put, session) { Content = new ByteArrayContent(buf) };
                 r.Content.Headers.ContentRange = n == 0 ? new(length) : new(start, start + n - 1, length);
                 return r;
-            }, ct);
+            }, ct, auth: false);
             pos += n;
             if (resp.StatusCode == (HttpStatusCode)308 && pos < length) continue; // chunk accepted, more to send
             await ApiClient.EnsureSuccessAsync(resp, ct);

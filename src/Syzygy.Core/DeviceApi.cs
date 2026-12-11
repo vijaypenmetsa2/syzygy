@@ -1,6 +1,6 @@
 namespace Syzygy.Core;
 
-// Server device API DTOs (JSON, camelCase). See DESIGN.md "Device API".
+// Server device API DTOs (JSON, camelCase). See docs/ARCHITECTURE.md "Device API".
 
 public sealed record PairRequest(string Code, string DeviceName);
 public sealed record PairResponse(string DeviceToken);

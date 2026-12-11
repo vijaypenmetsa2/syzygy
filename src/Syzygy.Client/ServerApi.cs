@@ -22,11 +22,21 @@ public sealed class ServerApi(HttpClient http, string baseUrl, string deviceToke
         return r;
     }
 
+    internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(30);
+
+    // The shared HttpClient has no timeout of its own (downloads), so every server call carries one. Bodies are buffered inside it.
+    static async Task<HttpResponseMessage> SendAsync(HttpClient http, HttpRequestMessage req, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(CallTimeout);
+        return await http.SendAsync(req, cts.Token);
+    }
+
     /// <summary>Exchanges a pairing code for a device token. Static: used before we have a token.</summary>
     public static async Task<string> PairAsync(HttpClient http, string serverUrl, string code, CancellationToken ct)
     {
         var api = new ServerApi(http, serverUrl, "");
-        using var resp = await http.SendAsync(api.Req(HttpMethod.Post, "/api/pair", new PairRequest(code.Trim(), Environment.MachineName)), ct);
+        using var resp = await SendAsync(http, api.Req(HttpMethod.Post, "/api/pair", new PairRequest(code.Trim(), Environment.MachineName)), ct);
         if (!resp.IsSuccessStatusCode) throw new InvalidOperationException($"Pairing failed ({(int)resp.StatusCode}). Check the code and that it has not expired.");
         var pr = await resp.Content.ReadFromJsonAsync<PairResponse>(Json, ct);
         return pr?.DeviceToken is { Length: > 0 } t ? t : throw new InvalidOperationException("Server returned no device token.");
@@ -34,14 +44,14 @@ public sealed class ServerApi(HttpClient http, string baseUrl, string deviceToke
 
     public async Task<AccountInfo[]> GetAccountsAsync(CancellationToken ct)
     {
-        using var resp = await http.SendAsync(Req(HttpMethod.Get, "/api/accounts"), ct);
+        using var resp = await SendAsync(http, Req(HttpMethod.Get, "/api/accounts"), ct);
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<AccountInfo[]>(Json, ct) ?? [];
     }
 
     public async Task<TokenResponse> GetTokenAsync(string accountId, CancellationToken ct)
     {
-        using var resp = await http.SendAsync(Req(HttpMethod.Post, $"/api/accounts/{Uri.EscapeDataString(accountId)}/token"), ct);
+        using var resp = await SendAsync(http, Req(HttpMethod.Post, $"/api/accounts/{Uri.EscapeDataString(accountId)}/token"), ct);
         if (resp.StatusCode == HttpStatusCode.Conflict) throw new ReauthRequiredException();
         resp.EnsureSuccessStatusCode();
         return await resp.Content.ReadFromJsonAsync<TokenResponse>(Json, ct) ?? throw new InvalidOperationException("Empty token response.");

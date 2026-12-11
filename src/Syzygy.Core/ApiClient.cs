@@ -13,6 +13,14 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
     // Applies until response headers arrive; body streaming (downloads) is never timed.
     internal TimeSpan HeaderTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
+    internal const int MaxErrorBody = 2048;
+    internal const long MaxJsonBytes = 64 * 1024 * 1024;
+
+    // The bearer token only ever goes to the providers' API hosts (cursors and links come from responses/disk, so they are untrusted).
+    // Redirects stay on: HttpClient drops the Authorization header when following one, which the pre-authenticated download URLs rely on.
+    internal static bool IsTrustedHost([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] Uri? u) =>
+        u is { IsAbsoluteUri: true, Scheme: "https" } && (u.IdnHost == "graph.microsoft.com" || u.IdnHost.EndsWith(".googleapis.com", StringComparison.Ordinal));
+
     // build() runs once per attempt so request bodies can be re-created.
     public async Task<HttpResponseMessage> SendAsync(Func<HttpRequestMessage> build, CancellationToken ct, bool auth = true)
     {
@@ -22,6 +30,7 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
             var req = build();
             if (auth)
             {
+                if (!IsTrustedHost(req.RequestUri)) throw new InvalidOperationException($"Refusing to send credentials to untrusted host '{req.RequestUri?.Host}'");
                 req.Headers.Authorization = new("Bearer", await tokens.GetAccessTokenAsync(force, ct));
                 force = false;
             }
@@ -71,14 +80,25 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
 
     public static async Task<JsonElement> ReadJsonAsync(HttpResponseMessage resp, CancellationToken ct)
     {
-        using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        await using var body = new LimitedStream(await resp.Content.ReadAsStreamAsync(ct), MaxJsonBytes);
+        using var doc = await JsonDocument.ParseAsync(body, cancellationToken: ct);
         return doc.RootElement.Clone();
+    }
+
+    /// <summary>First <see cref="MaxErrorBody"/> bytes of the body as text.</summary>
+    public static async Task<string> ReadErrorBodyAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        await using var s = await resp.Content.ReadAsStreamAsync(ct);
+        var buf = new byte[MaxErrorBody];
+        int n = 0, r;
+        while (n < buf.Length && (r = await s.ReadAsync(buf.AsMemory(n), ct)) > 0) n += r;
+        return Encoding.UTF8.GetString(buf, 0, n);
     }
 
     public static async Task EnsureSuccessAsync(HttpResponseMessage resp, CancellationToken ct)
     {
         if (resp.IsSuccessStatusCode) return;
-        var body = await resp.Content.ReadAsStringAsync(ct);
+        var body = await ReadErrorBodyAsync(resp, ct);
         throw new HttpRequestException($"{(int)resp.StatusCode} {resp.RequestMessage?.Method} {resp.RequestMessage?.RequestUri?.AbsolutePath}: {body}", null, resp.StatusCode);
     }
 
@@ -90,6 +110,27 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
         if (offset > 0 || length != null)
             req.Headers.Range = new RangeHeaderValue(offset, length is null ? null : offset + length - 1);
     }
+}
+
+/// <summary>Read-only stream that throws once more than <c>limit</c> bytes have been read.</summary>
+internal sealed class LimitedStream(Stream inner, long limit) : Stream
+{
+    long _read;
+    int Count(int n) => (_read += n) > limit ? throw new InvalidDataException($"Response larger than {limit} bytes") : n;
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => Count(await inner.ReadAsync(buffer, ct));
+    public override int Read(Span<byte> buffer) => Count(inner.Read(buffer));
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); base.Dispose(disposing); }
 }
 
 internal static class DriveUtil

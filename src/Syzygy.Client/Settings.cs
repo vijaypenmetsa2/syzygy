@@ -89,8 +89,13 @@ public static class Autostart
         return k?.GetValue("Syzygy") is string;
     }
 
+    /// <summary>A run key pointing into a OneDrive-synced folder breaks (or gets synced to other PCs), so it is not written there.</summary>
+    public static bool BlockedByOneDrive { get; } = Pure.IsUnderAny(Environment.ProcessPath ?? AppContext.BaseDirectory,
+        new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" }.Select(Environment.GetEnvironmentVariable));
+
     public static void Set(bool on)
     {
+        if (on && BlockedByOneDrive) { Log.Warn("Start at login not enabled: Syzygy runs from inside OneDrive"); return; }
         try
         {
             using var k = Registry.CurrentUser.CreateSubKey(RunKey);

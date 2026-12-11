@@ -55,22 +55,29 @@ public sealed class Devices(Db db)
     public static string Base64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 }
 
-/// <summary>In-memory failed-attempt limiter per key (client IP). shortcut: resets on restart, and behind a proxy without X-Forwarded-For all clients share one key.</summary>
-public sealed class FailureLimiter(int max, TimeSpan window)
+/// <summary>In-memory attempt limiter per key (client IP). Attempts are counted before the secret is checked, so parallel guesses cannot race past the limit.
+/// shortcut: resets on restart.</summary>
+public sealed class FailureLimiter(int max, TimeSpan window, int maxKeys = 10_000, Func<DateTime>? clock = null)
 {
     readonly Dictionary<string, (int Count, DateTime Start)> _m = [];
+    readonly Func<DateTime> _now = clock ?? (() => DateTime.UtcNow);
 
-    public bool Blocked(string key)
-    {
-        lock (_m) return _m.TryGetValue(key, out var e) && DateTime.UtcNow - e.Start < window && e.Count >= max;
-    }
-
-    public void Fail(string key)
+    /// <summary>False if the key is blocked (or the table is full of live keys: fail closed). Otherwise counts one attempt.</summary>
+    public bool TryAcquire(string key)
     {
         lock (_m)
         {
-            var now = DateTime.UtcNow;
-            _m[key] = _m.TryGetValue(key, out var e) && now - e.Start < window ? (e.Count + 1, e.Start) : (1, now);
+            var now = _now();
+            foreach (var k in _m.Where(kv => now - kv.Value.Start >= window).Select(kv => kv.Key).ToList()) _m.Remove(k);
+            if (_m.TryGetValue(key, out var e))
+            {
+                if (e.Count >= max) return false;
+                _m[key] = (e.Count + 1, e.Start);
+                return true;
+            }
+            if (_m.Count >= maxKeys) return false;
+            _m[key] = (1, now);
+            return true;
         }
     }
 

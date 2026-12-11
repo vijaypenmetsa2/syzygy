@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.HttpOverrides;
 using Syzygy.Core;
 using Syzygy.Server;
 
@@ -22,12 +21,13 @@ catch (InvalidOperationException e)
 }
 
 if (builder.Configuration["ASPNETCORE_URLS"] is null) builder.WebHost.UseUrls("http://0.0.0.0:8080");
+builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 64 * 1024); // every legitimate body here is tiny
 
 var db = new Db(cfg.DataDir);
 builder.Services.AddSingleton(cfg).AddSingleton(db);
 builder.Services.AddDataProtection()
     .SetApplicationName("Syzygy")
-    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(cfg.DataDir, "keys")));
+    .PersistKeysToFileSystem(new DirectoryInfo(cfg.KeysDir ?? Path.Combine(cfg.DataDir, "keys")));
 builder.Services.AddSingleton<Accounts>().AddSingleton<Devices>().AddSingleton<MirrorJobs>();
 builder.Services.AddSingleton(sp => new OAuthClient(cfg, new HttpClient()));
 builder.Services.AddSingleton<TokenService>().AddSingleton<DeviceFlows>().AddSingleton<Mirror>().AddHostedService<MirrorWorker>();
@@ -44,16 +44,27 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     o.ExpireTimeSpan = TimeSpan.FromDays(7);
 });
 builder.Services.AddAuthorization();
-builder.Services.Configure<ForwardedHeadersOptions>(o =>
-{
-    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost;
-    // Trusting any proxy is fine here: the port is only reachable via tailscale serve / the tailnet.
-    o.KnownIPNetworks.Clear();
-    o.KnownProxies.Clear();
-});
 
 var app = builder.Build();
-app.UseForwardedHeaders();
+
+// Reject unexpected Host headers (DNS rebinding): only IP literals, localhost, *.ts.net and SYZYGY_ALLOWED_HOSTS.
+app.Use(async (c, next) =>
+{
+    var host = c.Request.Host.Host;
+    if (host.Length == 0 || !(IPAddress.TryParse(host, out _) || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+        || host.EndsWith(".ts.net", StringComparison.OrdinalIgnoreCase)
+        || (cfg.AllowedHosts ?? []).Contains(host, StringComparer.OrdinalIgnoreCase)))
+    {
+        c.Response.StatusCode = 400;
+        return;
+    }
+    var h = c.Response.Headers;
+    h.XFrameOptions = "DENY";
+    h.XContentTypeOptions = "nosniff";
+    h["Referrer-Policy"] = "no-referrer";
+    h.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    await next();
+});
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -64,7 +75,8 @@ var oauth = app.Services.GetRequiredService<OAuthClient>();
 var tokens = app.Services.GetRequiredService<TokenService>();
 var flows = app.Services.GetRequiredService<DeviceFlows>();
 var limiter = app.Services.GetRequiredService<FailureLimiter>();
-var oauthState = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector("Syzygy.OAuthState");
+var oauthState = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector("Syzygy.OAuthState").ToTimeLimitedDataProtector();
+var stateLifetime = TimeSpan.FromMinutes(20); // outlives Microsoft's ~15 min device code; a replayed cookie stops working server-side
 var adminHash = SHA256.HashData(Encoding.UTF8.GetBytes(cfg.AdminPassword));
 
 static string Ip(HttpContext c) => c.Connection.RemoteIpAddress?.ToString() ?? "?";
@@ -83,16 +95,18 @@ static bool TryKind(string slug, out ProviderKind k)
 // ---------- Device API (bearer token) ----------
 
 app.MapGet("/healthz", () => Results.Text("ok"));
+app.MapGet("/app.js", (HttpContext c) => { c.Response.Headers.CacheControl = "public, max-age=3600"; return Results.Text(Ui.AppJs, "text/javascript", Encoding.UTF8); });
 
 app.MapPost("/api/pair", (PairRequest? req, HttpContext ctx) =>
 {
     var ip = "pair:" + Ip(ctx);
-    if (limiter.Blocked(ip)) return Results.Json(new ErrorResponse("too_many_attempts"), statusCode: 429);
-    if (req is null || string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.DeviceName))
+    if (req is null || string.IsNullOrWhiteSpace(req.Code) || req.Code.Length > 32 || string.IsNullOrWhiteSpace(req.DeviceName))
         return Results.BadRequest(new ErrorResponse("bad_request"));
+    if (!limiter.TryAcquire(ip)) return Results.Json(new ErrorResponse("too_many_attempts"), statusCode: 429);
     var name = req.DeviceName.Trim();
     var token = devices.Pair(req.Code, name.Length > 100 ? name[..100] : name);
-    if (token is null) { limiter.Fail(ip); return Results.Json(new ErrorResponse("invalid_code"), statusCode: 400); }
+    if (token is null) return Results.Json(new ErrorResponse("invalid_code"), statusCode: 400);
+    limiter.Reset(ip);
     return Results.Ok(new PairResponse(token));
 });
 
@@ -140,14 +154,11 @@ ui.MapGet("/login", (HttpContext c) => Html(Ui.Login(Csrf(c), null)));
 ui.MapPost("/login", async (HttpContext c) =>
 {
     var ip = "login:" + Ip(c);
-    if (limiter.Blocked(ip)) return Html(Ui.Login(Csrf(c), "Too many failed attempts. Try again in a few minutes."), 429);
+    if (!limiter.TryAcquire(ip)) return Html(Ui.Login(Csrf(c), "Too many failed attempts. Try again in a few minutes."), 429);
     var pw = (string?)c.Request.Form["password"] ?? "";
     // Compare hashes so the comparison is constant-time regardless of length.
     if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(pw)), adminHash))
-    {
-        limiter.Fail(ip);
         return Html(Ui.Login(Csrf(c), "Wrong password."), 401);
-    }
     limiter.Reset(ip);
     await c.SignInAsync(new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "admin")], CookieAuthenticationDefaults.AuthenticationScheme)));
     return Results.Redirect("/");
@@ -187,6 +198,8 @@ admin.MapPost("/mirror/save", (HttpContext c) =>
         return Home(c, msg: "Interval must be a whole number of minutes, 1 or more.");
     if (path.Length == 0 || !Path.IsPathRooted(path))
         return Home(c, msg: "Target path must be an absolute path on the server.");
+    if (!cfg.IsUnderMirrorRoot(path))
+        return Home(c, msg: $"Target path must be under {cfg.MirrorRoot}.");
     jobs.Save(id, path, minutes, enabled);
     return Home(c, msg: "Mirror job saved.");
 });
@@ -211,13 +224,13 @@ admin.MapPost("/auth/{provider}/start", async (string provider, HttpContext c, I
     if (kind == ProviderKind.GoogleDrive)
     {
         var (verifier, challenge, state) = OAuthClient.NewPkce();
-        c.Response.Cookies.Append(GoogleCookie, oauthState.Protect($"{state}|{verifier}"), ShortLived(c));
+        c.Response.Cookies.Append(GoogleCookie, oauthState.Protect($"{state}|{verifier}", stateLifetime), ShortLived(c));
         return Html(Ui.GooglePaste(Csrf(c), oauth.GoogleAuthUrl(state, challenge), null));
     }
     try
     {
         var flow = await flows.StartAsync(c.RequestAborted);
-        c.Response.Cookies.Append(FlowCookie, oauthState.Protect(flow.Id), ShortLived(c));
+        c.Response.Cookies.Append(FlowCookie, oauthState.Protect(flow.Id, stateLifetime), ShortLived(c));
         return Results.Redirect("/auth/onedrive/wait");
     }
     catch (Exception e) when (e is not OperationCanceledException)

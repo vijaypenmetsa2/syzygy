@@ -488,3 +488,7 @@ dist/
 deploy/.env
 deploy/data/
 deploy/mirror/
+
+# screenshot / scratch output
+*.scratch.png
+scratch/

@@ -1,6 +1,6 @@
 namespace Syzygy.Core;
 
-// Fixed contract shared by Server and Client. See DESIGN.md. Change only via the lead.
+// Fixed contract shared by Server and Client. See docs/ARCHITECTURE.md. Change only via the lead.
 
 public enum ProviderKind { OneDrive, GoogleDrive }
 

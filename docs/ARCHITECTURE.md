@@ -44,7 +44,7 @@ See the file. Summary:
 
 ## Server (Syzygy.Server)
 
-Config (env vars): `SYZYGY_ADMIN_PASSWORD` (the only required one), `MS_CLIENT_ID` (enables OneDrive; public client, no secret), `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (enables Google; a "Desktop app" client, its secret is not confidential), `SYZYGY_DATA` (default `/data`). No public URL is needed: the server listens on plain HTTP (:8080 by default, e.g. :8787 in deploy) and is reached as `http://<server>:8787` over Tailscale, which encrypts the link. Auth cookies use `SameAsRequest` so they work over http.
+Config (env vars): `SYZYGY_ADMIN_PASSWORD` (the only required one), `MS_CLIENT_ID` (enables OneDrive; public client, no secret), `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (enables Google; a "Desktop app" client, its secret is not confidential), `SYZYGY_DATA` (default `/data`); optional `SYZYGY_MIRROR_ROOT` (default `/mirror`; mirror targets must be under it), `SYZYGY_ALLOWED_HOSTS` (extra Host header names), `SYZYGY_KEYS_DIR` (default `{SYZYGY_DATA}/keys`). The admin password must be at least 12 characters. Security: no forwarded-header trust (rate limits key on the real remote IP); Host header allow-list (IP literals, localhost, `*.ts.net`, `SYZYGY_ALLOWED_HOSTS`); security headers + strict CSP on every response (no inline scripts); request bodies capped at 64 KB; OAuth state cookies are time-limited (10 min); the login/pair limiter counts attempts before verification and is capped at 10,000 keys. No public URL is needed: the server listens on plain HTTP (:8080 by default, e.g. :8787 in deploy) and is reached as `http://<server>:8787` over Tailscale, which encrypts the link. Auth cookies use `SameAsRequest` so they work over http.
 
 Storage: SQLite `{SYZYGY_DATA}/syzygy.db` via Microsoft.Data.Sqlite (plain SQL, no EF). Refresh tokens encrypted with ASP.NET Data Protection, keys persisted in `{SYZYGY_DATA}/keys`.
 
@@ -63,7 +63,7 @@ Device API (JSON, `Authorization: Bearer {deviceToken}`; only SHA-256 of the tok
 - `POST /api/accounts/{id}/token` → `{ "accessToken", "expiresUtc" }`. Server caches access tokens per account and returns the cached one if > 5 min left; refresh is serialized per account (SemaphoreSlim) so concurrent callers never race the rotating refresh token. If refresh fails with invalid_grant → 409 `{ "error": "reauth_required" }` and the UI flags the account.
 - `GET /healthz`.
 
-Mirror: a BackgroundService ticking every 30 s runs due jobs (one at a time per account) using `ICloudDrive.GetChangesAsync` with the stored cursor; writes into `target_path/<relative path>`, deletes what was deleted in the cloud, writes to a temp file then moves into place. Status logged in `mirror_jobs.last_status`.
+Mirror: a BackgroundService ticking every 30 s runs due jobs (one at a time per account) using `ICloudDrive.GetChangesAsync` with the stored cursor; writes into `target_path/<relative path>`, deletes what was deleted in the cloud, writes to a temp file then moves into place. Safety: the target must be under the mirror root and must not be, or contain, a symlink/reparse point (the job fails instead of following it); root-level cloud items named `.syzygy-tmp`/`.syzygy-mirror` are renamed with a `_` prefix; a full listing that is empty while items are known, or a run deleting more than 50% of at least 100 known items, is refused unless started with Run now. Status logged in `mirror_jobs.last_status`.
 
 ## Client (Syzygy.Client)
 

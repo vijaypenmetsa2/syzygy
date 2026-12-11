@@ -8,6 +8,7 @@ static class Program
     static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (args.Contains("--preview-ui", StringComparer.OrdinalIgnoreCase)) { Application.Run(PreviewForm()); return; }
         using var mutex = new Mutex(true, @"Local\Syzygy.Client.SingleInstance", out var first);
         var unregister = args.Contains("--unregister", StringComparer.OrdinalIgnoreCase);
 
@@ -38,6 +39,21 @@ static class Program
 
         Application.Run(new TrayApp());
     }
+
+    /// <summary>Dev only: the status window on fake data. No mutex, sync root, settings file or token is touched.</summary>
+    static StatusForm PreviewForm()
+    {
+        var now = DateTime.Now;
+        var snap = new StatusSnapshot("Listing files\u2026 12,400 found", Tone.Busy,
+        [
+            new("OneDrive", "alex@contoso.com", "Listing files\u2026 12,400 found", Tone.Busy),
+            new("Google Drive", "alex.rivera@gmail.com", "Sign-in needed: re-authorize this account in the server web UI", Tone.Warn),
+        ]);
+        string[] recent = [.. new[] { "Account added: Google Drive - alex.rivera@gmail.com", "Account added: OneDrive - alex@contoso.com", "Paired with server", "Sync resumed", "Sync paused" }
+            .Select((m, i) => $"{now.AddMinutes(-i * 3):HH:mm:ss}  {m}")];
+        return new StatusForm(new StatusHost(() => snap, () => recent, () => true, "https://syzygy.tail1234.ts.net", 5, true, Autostart.BlockedByOneDrive,
+            _ => { }, _ => { }, (_, _) => throw new InvalidOperationException("Preview mode: pairing is disabled."), Preview: true));
+    }
 }
 
 sealed class TrayApp : ApplicationContext
@@ -52,9 +68,19 @@ sealed class TrayApp : ApplicationContext
     public TrayApp()
     {
         _engine = new SyncEngine(_settings);
-        _form = new StatusForm(_engine);
+        _form = new StatusForm(new StatusHost(() => StatusModel.From(_engine), Log.RecentActivity, () => _settings.IsPaired, _settings.ServerUrl,
+            _settings.PollIntervalSeconds, Autostart.IsOn(), Autostart.BlockedByOneDrive, _settings.SetPollInterval, _settings.SetStartAtLogin,
+            async (url, code) =>
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+                var token = await ServerApi.PairAsync(http, url, code, CancellationToken.None);
+                _settings.SetPaired(url, token);
+                Log.Activity("Paired with server");
+                await _engine.RestartAsync();
+            }));
 
-        var menu = new ContextMenuStrip();
+        var menu = new ContextMenuStrip { Renderer = new DarkMenuRenderer(), ShowImageMargin = false, Font = Theme.Font(10), ForeColor = Color.White, BackColor = Theme.Card };
+        menu.HandleCreated += (_, _) => Ui.DarkWindow(menu.Handle, mica: false);
         menu.Items.Add("&Open folder", null, (_, _) => OpenFolder());
         menu.Items.Add("&Status / Settings...", null, (_, _) => ShowForm());
         _pause.Click += (_, _) => TogglePause();
@@ -64,7 +90,7 @@ sealed class TrayApp : ApplicationContext
 
         _tray = new NotifyIcon
         {
-            Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
+            Icon = TrayIcons.Get(TrayIcons.TaskbarIsLight(), Tone.Idle),
             Text = "Syzygy",
             ContextMenuStrip = menu,
             Visible = true,
@@ -98,7 +124,17 @@ sealed class TrayApp : ApplicationContext
         Log.Activity(_engine.Paused ? "Sync paused" : "Sync resumed");
     }
 
-    void UpdateTooltip() => _tray.Text = _engine.Paused ? "Syzygy (paused)" : $"Syzygy: {_engine.UploadSummary}";
+    (bool, Tone) _iconKey;
+
+    void UpdateTooltip()
+    {
+        var snap = StatusModel.From(_engine);
+        _tray.Text = Truncate($"Syzygy: {snap.Overall}"); // NotifyIcon.Text is limited to 127 chars
+        var key = (TrayIcons.TaskbarIsLight(), snap.Tone);
+        if (key != _iconKey) { _iconKey = key; _tray.Icon = TrayIcons.Get(key.Item1, key.Item2); }
+    }
+
+    static string Truncate(string s) => s.Length <= 120 ? s : s[..119] + "\u2026";
 
     void Quit()
     {

@@ -51,12 +51,10 @@ When you sign in, Google shows an "unverified app" warning. Click **Advanced**, 
 On the server machine (Docker and Tailscale installed):
 
 ```
-# Pull access for the private image: a classic GitHub token with read:packages (see section 5, step 1)
-docker login ghcr.io -u <your-github-username>
 mkdir syzygy && cd syzygy
 # copy deploy/docker-compose.yml and deploy/.env.example from the repo into this folder
 cp .env.example .env
-# edit .env with your values (see section 6)
+# edit .env with your values (see section 6); BIND_ADDRESS is required
 sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
 docker compose up -d
 ```
@@ -92,8 +90,8 @@ If the **Add** button is greyed out, the matching value (`MS_CLIENT_ID` or `GOOG
 
 GitHub builds the server image automatically on every push (`ghcr.io/vijaypenmetsa2/syzygy:latest`), so Dockhand only has to pull it. No repo access or build step is needed.
 
-1. **Let Dockhand pull the image.** The image is private, like the repo. On GitHub go to **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**, tick only **read:packages**, and copy the token. (Fine-grained tokens don't work with the container registry.) In Dockhand, add a registry: **URL** `ghcr.io`, **username** your GitHub username, **password** the token.
-   *Alternative:* make the image public instead (GitHub → your profile → **Packages** → `syzygy` → **Package settings** → **Change visibility** → Public) and skip the registry login. The image contains only the compiled server, no secrets.
+1. **Let Dockhand pull the image.** The repo and image are public, so you normally need no registry login: skip to the next step. Only if the package is private, create a token: on GitHub go to **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**, tick only **read:packages**, and copy the token. (Fine-grained tokens don't work with the container registry.) In Dockhand, add a registry: **URL** `ghcr.io`, **username** your GitHub username, **password** the token.
+   The image contains only the compiled server, no secrets. If the package is private you need a `read:packages` token; to make it public: GitHub → your profile → **Packages** → `syzygy` → **Package settings** → **Change visibility** → Public.
 2. **Prepare the mirror folder** on the server machine (skip if you won't use the mirror):
    ```
    sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
@@ -113,16 +111,21 @@ Dockhand's menus may be named slightly differently in your version.
 
 | Variable | What it is |
 |---|---|
-| `SYZYGY_ADMIN_PASSWORD` | Required. The password for the Syzygy web page. Use a long random one (20+ characters). |
+| `SYZYGY_ADMIN_PASSWORD` | Required. The password for the Syzygy web page. At least 12 characters (shorter or `replace-with…` placeholders are refused at startup); use a long random one (20+). |
 | `MS_CLIENT_ID` | Microsoft Application (client) ID from section 1. Leave empty to disable OneDrive. |
 | `GOOGLE_CLIENT_ID` | Google OAuth Client ID from section 2. Leave empty to disable Google Drive. |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth Client secret from section 2. Leave empty to disable Google Drive. |
-| `BIND_ADDRESS` | The server's Tailscale IP from `tailscale ip -4` (e.g. `100.64.0.1`), so port 8787 is reachable only over Tailscale and not your LAN. Empty = all interfaces. |
+| `BIND_ADDRESS` | The server's Tailscale IP from `tailscale ip -4` (e.g. `100.64.0.1`), so port 8787 is reachable only over Tailscale and not your LAN. Required. |
 | `MIRROR_HOST_PATH` | Folder on the server machine that the scheduled mirror writes into. It appears as `/mirror` in the container. Must be writable by uid 1654. |
+| `SYZYGY_MIRROR_ROOT` | Optional. Mirror target paths entered in the UI must be inside this folder. Default `/mirror`. |
+| `SYZYGY_ALLOWED_HOSTS` | Optional. Comma-separated extra hostnames accepted in the `Host` header. IP addresses, `localhost` and `*.ts.net` are always accepted; anything else gets 400 (DNS-rebinding protection). |
+| `SYZYGY_KEYS_DIR` | Optional hardening. Where the encryption keys are stored (default `{SYZYGY_DATA}/keys`). Put them on a separate mount so a copy of the database alone cannot decrypt the refresh tokens. |
 
 The database and encryption keys are kept in the Docker named volume `syzygy-data`, so they survive restarts and redeploys.
 
 Keep your notes file private. Anyone with `GOOGLE_CLIENT_SECRET` can act as your Google app.
+
+Removing an account in Syzygy does not revoke Syzygy's access at the provider. If the server may have been compromised, revoke it yourself at account.microsoft.com or myaccount.google.com → Security → third-party apps.
 
 ---
 
@@ -132,4 +135,4 @@ Keep your notes file private. Anyone with `GOOGLE_CLIENT_SECRET` can act as your
 - **Google sign-in stops after 7 days.** The Google app is not published. Set it to **In production** (section 2, step 4), then add the account again.
 - **"Missing required environment variable(s)" in the logs.** Set the variables named in the message (at minimum `SYZYGY_ADMIN_PASSWORD`), then redeploy.
 - **Can't reach port 8787.** Check that `BIND_ADDRESS` is the server's Tailscale IP (`tailscale ip -4`), that the server and your device are both on the tailnet, and that you're using `http://` and port `:8787`.
-- **Container won't start after a reboot ("cannot assign requested address").** Docker started before Tailscale had its IP. Restart the stack once Tailscale is up, or leave `BIND_ADDRESS` empty and block port 8787 from your LAN with your firewall instead.
+- **Container won't start after a reboot ("cannot assign requested address").** Docker started before Tailscale had its IP. Restart the stack once Tailscale is up, or or bind to a different address and block port 8787 from your LAN with your firewall.

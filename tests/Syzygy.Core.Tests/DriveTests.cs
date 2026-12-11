@@ -281,10 +281,63 @@ public class DriveTests
         var handler = new StallingHandler(() => calls++ == 0);
         var api = new ApiClient(new HttpClient(handler, false) { Timeout = Timeout.InfiniteTimeSpan }, new FakeTokens()) { HeaderTimeout = TimeSpan.FromMilliseconds(100) };
 
-        using var resp = await api.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, "http://x/"), default);
+        using var resp = await api.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, "http://x/"), default, auth: false);
 
         Assert.Equal(2, calls);
         Assert.True(resp.IsSuccessStatusCode);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example/")]
+    [InlineData("http://graph.microsoft.com/v1.0/me")]
+    [InlineData("https://graph.microsoft.com.evil.example/")]
+    [InlineData("https://evilgoogleapis.com/")]
+    public async Task Auth_request_to_untrusted_host_throws_without_sending(string url)
+    {
+        var handler = new FakeHandler(_ => Json("{}"));
+        var api = new ApiClient(new HttpClient(handler), new FakeTokens());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, url), default));
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task OneDrive_nextLink_to_evil_host_is_refused()
+    {
+        var (drive, handler, _) = OneDrive(r => Json("""{"value":[],"@odata.nextLink":"https://evil.example/steal"}"""));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => drive.ListChildrenAsync("d", default));
+
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Google_chunk_put_carries_no_token_and_foreign_session_url_is_refused()
+    {
+        var location = "https://www.googleapis.com/upload/session/1";
+        var (drive, handler, _) = Google(r => r.Method == HttpMethod.Post
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Headers = { Location = new Uri(location) } }
+            : Json("""{"id":"n","name":"a","mimeType":"text/plain","parents":["p"]}"""));
+
+        await drive.UploadAsync("p", "a", new MemoryStream([1, 2]), 2, null, null, default);
+
+        Assert.Equal(["old", null], handler.Auth);
+
+        location = "https://evil.example/session";
+        await Assert.ThrowsAsync<InvalidDataException>(() => drive.UploadAsync("p", "a", new MemoryStream([1]), 1, null, null, default));
+        Assert.Equal(3, handler.Requests.Count); // only the init request was sent
+    }
+
+    [Fact]
+    public async Task Error_body_is_truncated_and_oversized_json_is_refused()
+    {
+        var (drive, _, _) = OneDrive(_ => Json(new string('x', 10_000), HttpStatusCode.BadRequest));
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() => drive.GetRootAsync(default));
+        Assert.True(ex.Message.Length < 2300);
+
+        using var big = new LimitedStream(new MemoryStream(new byte[100]), 50);
+        await Assert.ThrowsAsync<InvalidDataException>(() => big.CopyToAsync(Stream.Null));
     }
 
     sealed class StallingHandler(Func<bool> stall) : HttpMessageHandler

@@ -181,4 +181,75 @@ public class MirrorTests : IDisposable
         Assert.NotNull(Cursor());
         Assert.True(File.Exists(P("b.txt")));
     }
+
+    // Symlink creation needs a privilege on some machines; those tests pass vacuously when it is denied.
+    static bool TryLink(string link, string target)
+    {
+        try { Directory.CreateSymbolicLink(link, target); return true; }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or PlatformNotSupportedException) { return false; }
+    }
+
+    [Fact]
+    public async Task SymlinkedSubfolder_FailsJob_AndIsNotFollowed()
+    {
+        Tree(); await Run();
+        var outside = Path.Combine(_dir, "outside");
+        Directory.CreateDirectory(outside);
+        Directory.Delete(P("docs"), true);
+        if (!TryLink(P("docs"), outside)) return;
+        _drive.Put("a", "f", "a.txt", v: "2", text: "new");
+        _drive.Delta("a");
+        var e = await Assert.ThrowsAsync<IOException>(Run);
+        Assert.Contains("symlink", e.Message);
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public async Task SymlinkedTargetRoot_IsRejected()
+    {
+        var real = Path.Combine(_dir, "real");
+        Directory.CreateDirectory(real);
+        if (!TryLink(_target, real)) return;
+        Tree();
+        await Assert.ThrowsAsync<IOException>(Run);
+        Assert.Empty(Directory.GetFileSystemEntries(real));
+    }
+
+    [Fact]
+    public async Task ReservedRootNames_AreRenamed()
+    {
+        _drive.Put("1", "root", ".syzygy-mirror");
+        _drive.Put("2", "root", ".SYZYGY-TMP", folder: true);
+        _drive.Put("f", "root", "sub", true);
+        _drive.Put("3", "f", ".syzygy-mirror");
+        await Run();
+        Assert.Equal("acc", File.ReadAllText(P(".syzygy-mirror")));
+        Assert.True(File.Exists(P("_.syzygy-mirror")));
+        Assert.True(Directory.Exists(P("_.SYZYGY-TMP")));
+        Assert.True(File.Exists(P("sub", ".syzygy-mirror")));
+    }
+
+    [Fact]
+    public async Task EmptyFullListing_IsRefused_AndNothingDeleted()
+    {
+        Tree(); await Run();
+        _drive.Items.Clear();
+        Assert.Equal("Refused: cloud returned an empty listing", await Run());
+        Assert.True(File.Exists(P("b.txt")));
+    }
+
+    [Fact]
+    public async Task MassDelete_IsRefusedUnlessConfirmed()
+    {
+        for (var i = 0; i < 100; i++) _drive.Put("i" + i, "root", $"f{i}.txt");
+        await Run();
+        _drive.Delta();
+        _drive.Deleted.AddRange(Enumerable.Range(0, 60).Select(i => "i" + i));
+        var status = await _mirror.RunAsync("acc", _target, _drive, default);
+        Assert.Equal("Refused: would delete 60 of 100 items \u2014 click Run now to confirm", status);
+        Assert.True(File.Exists(P("f0.txt")));
+        Assert.StartsWith("OK", await _mirror.RunAsync("acc", _target, _drive, default, confirmed: true));
+        Assert.False(File.Exists(P("f0.txt")));
+        Assert.True(File.Exists(P("f99.txt")));
+    }
 }

@@ -54,11 +54,13 @@ The server is reached over [Tailscale](https://tailscale.com/), which encrypts t
 - Web UI (dark, accessible, no JS framework) for accounts, devices, pairing codes and mirror jobs
 - Mirror safety checks: target must be under the mirror root, no symlinks, and mass deletions are refused
 
-<p align="center">
-<img src="docs/images/web-login.png" alt="Sign-in page" width="260">
-<img src="docs/images/web-device-code.png" alt="Microsoft device-code page" width="260">
-<img src="docs/images/web-mobile.png" alt="Web UI on a phone" width="130">
-</p>
+<table align="center">
+<tr>
+<td align="center" valign="bottom"><img src="docs/images/web-login.png" alt="Sign-in page" height="260"><br><sub>Sign in</sub></td>
+<td align="center" valign="bottom"><img src="docs/images/web-device-code.png" alt="Adding a OneDrive account with a device code" height="260"><br><sub>Add a OneDrive account</sub></td>
+<td align="center" valign="bottom"><img src="docs/images/web-mobile.png" alt="Web UI on a phone" height="260"><br><sub>On a phone</sub></td>
+</tr>
+</table>
 
 ## Quick start
 

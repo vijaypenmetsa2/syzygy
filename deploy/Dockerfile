@@ -1,9 +1,11 @@
-# Build from the repo root:  docker compose -f deploy/docker-compose.yml up -d --build
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# Built by .github/workflows/server-image.yml and pushed to ghcr.io. Local build from the repo root:
+#   docker build -f deploy/Dockerfile -t ghcr.io/vijaypenmetsa2/syzygy:latest .
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+ARG TARGETARCH
 WORKDIR /src
 COPY src/Syzygy.Core/ src/Syzygy.Core/
 COPY src/Syzygy.Server/ src/Syzygy.Server/
-RUN dotnet publish src/Syzygy.Server -c Release -o /app
+RUN dotnet publish src/Syzygy.Server -c Release -a $TARGETARCH --self-contained false -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app

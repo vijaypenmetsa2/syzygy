@@ -1,8 +1,8 @@
 services:
   syzygy:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
+    # Prebuilt by GitHub Actions on every push to main. This file needs nothing else from the repo,
+    # so it can be pasted straight into Dockhand.
+    image: ghcr.io/vijaypenmetsa2/syzygy:latest
     restart: unless-stopped
     # Open the web UI at http://<server-tailscale-name>:8787. Set BIND_ADDRESS to the server's
     # Tailscale IP (100.x.y.z) so the port is reachable only over Tailscale, not your LAN.

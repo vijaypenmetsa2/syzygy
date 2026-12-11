@@ -4,15 +4,14 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    # Localhost only. `tailscale serve --bg 8787` on the host proxies HTTPS from the tailnet to this port.
+    # Open the web UI at http://<server-tailscale-name>:8787. Set BIND_ADDRESS to the server's
+    # Tailscale IP (100.x.y.z) so the port is reachable only over Tailscale, not your LAN.
     ports:
-      - "127.0.0.1:8787:8080"
+      - "${BIND_ADDRESS:-0.0.0.0}:8787:8080"
     # Values come from deploy/.env (docker compose CLI) or from Dockhand stack variables.
     environment:
-      SYZYGY_PUBLIC_URL: ${SYZYGY_PUBLIC_URL}
       SYZYGY_ADMIN_PASSWORD: ${SYZYGY_ADMIN_PASSWORD}
       MS_CLIENT_ID: ${MS_CLIENT_ID:-}
-      MS_CLIENT_SECRET: ${MS_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     volumes:

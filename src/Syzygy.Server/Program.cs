@@ -30,7 +30,7 @@ builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(cfg.DataDir, "keys")));
 builder.Services.AddSingleton<Accounts>().AddSingleton<Devices>().AddSingleton<MirrorJobs>();
 builder.Services.AddSingleton(sp => new OAuthClient(cfg, new HttpClient()));
-builder.Services.AddSingleton<TokenService>().AddSingleton<Mirror>().AddHostedService<MirrorWorker>();
+builder.Services.AddSingleton<TokenService>().AddSingleton<DeviceFlows>().AddSingleton<Mirror>().AddHostedService<MirrorWorker>();
 builder.Services.AddSingleton(new FailureLimiter(5, TimeSpan.FromMinutes(10))); // keys are prefixed per use (login:/pair:) so they do not block each other
 builder.Services.AddAntiforgery();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -39,7 +39,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     o.LoginPath = "/login";
     o.Cookie.Name = "syzygy_admin";
     o.Cookie.HttpOnly = true;
-    o.Cookie.SameSite = SameSiteMode.Lax; // Lax so the provider's redirect back to the callback carries the cookie
+    o.Cookie.SameSite = SameSiteMode.Lax; // SameAsRequest keeps the cookie working over plain http on the tailnet
     o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
     o.ExpireTimeSpan = TimeSpan.FromDays(7);
 });
@@ -62,6 +62,7 @@ var devices = app.Services.GetRequiredService<Devices>();
 var jobs = app.Services.GetRequiredService<MirrorJobs>();
 var oauth = app.Services.GetRequiredService<OAuthClient>();
 var tokens = app.Services.GetRequiredService<TokenService>();
+var flows = app.Services.GetRequiredService<DeviceFlows>();
 var limiter = app.Services.GetRequiredService<FailureLimiter>();
 var oauthState = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector("Syzygy.OAuthState");
 var adminHash = SHA256.HashData(Encoding.UTF8.GetBytes(cfg.AdminPassword));
@@ -198,45 +199,63 @@ admin.MapPost("/mirror/run", (HttpContext c) =>
 
 // ---------- OAuth ----------
 
-const string StateCookie = "syzygy_oauth";
+const string GoogleCookie = "syzygy_oauth"; // state|verifier for the pending Google sign-in
+const string FlowCookie = "syzygy_flow";    // id of this admin's pending Microsoft device flow
+CookieOptions ShortLived(HttpContext c) => new() { HttpOnly = true, SameSite = SameSiteMode.Lax, Secure = c.Request.IsHttps, MaxAge = TimeSpan.FromMinutes(15) };
 
-admin.MapPost("/auth/{provider}/start", (string provider, HttpContext c) =>
+// Both "Add" and "Reconnect" post here.
+admin.MapPost("/auth/{provider}/start", async (string provider, HttpContext c, ILogger<Program> log) =>
 {
     if (!TryKind(provider, out var kind)) return Results.NotFound();
     if (!oauth.IsConfigured(kind)) return Html(Ui.Error("This provider is not configured on the server."), 400);
-    var (verifier, challenge, state) = OAuthClient.NewPkce();
-    c.Response.Cookies.Append(StateCookie, oauthState.Protect($"{state}|{verifier}|{kind}"), new CookieOptions
+    if (kind == ProviderKind.GoogleDrive)
     {
-        HttpOnly = true, SameSite = SameSiteMode.Lax, Secure = c.Request.IsHttps, MaxAge = TimeSpan.FromMinutes(10),
-    });
-    return Results.Redirect(oauth.AuthUrl(kind, state, challenge));
-});
-
-admin.MapGet("/auth/{provider}/callback", async (string provider, HttpContext c, ILogger<Program> log) =>
-{
-    if (!TryKind(provider, out var kind)) return Results.NotFound();
-    string[]? st = null;
-    try { st = oauthState.Unprotect(c.Request.Cookies[StateCookie] ?? "").Split('|'); } catch (CryptographicException) { }
-    c.Response.Cookies.Delete(StateCookie);
-    var q = c.Request.Query;
-    if (st is not { Length: 3 } || st[2] != kind.ToString() ||
-        !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(st[0]), Encoding.UTF8.GetBytes((string?)q["state"] ?? "")))
-        return Html(Ui.Error("Sign-in session expired or did not match. Please start again."), 400);
-    if (q.ContainsKey("error")) return Html(Ui.Error("The provider reported an error: " + q["error"]), 400);
-    var code = (string?)q["code"];
-    if (string.IsNullOrEmpty(code)) return Html(Ui.Error("No authorization code received."), 400);
+        var (verifier, challenge, state) = OAuthClient.NewPkce();
+        c.Response.Cookies.Append(GoogleCookie, oauthState.Protect($"{state}|{verifier}"), ShortLived(c));
+        return Html(Ui.GooglePaste(Csrf(c), oauth.GoogleAuthUrl(state, challenge), null));
+    }
     try
     {
-        var t = await oauth.ExchangeAsync(kind, code, st[1], c.RequestAborted);
-        if (t.RefreshToken is null) return Html(Ui.Error("The provider did not return a refresh token. Remove Syzygy's access in your account settings and try again."), 400);
-        var p = await oauth.ProfileAsync(kind, t.AccessToken, c.RequestAborted);
-        tokens.Forget(accounts.Upsert(kind, p.Email, p.DisplayName, t.RefreshToken));
+        var flow = await flows.StartAsync(c.RequestAborted);
+        c.Response.Cookies.Append(FlowCookie, oauthState.Protect(flow.Id), ShortLived(c));
+        return Results.Redirect("/auth/onedrive/wait");
+    }
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        log.LogWarning("Microsoft device code request failed: {Message}", e.Message);
+        return Html(Ui.Error(e is OAuthException oe ? OAuthClient.Explain(oe.Error, oe.Description) : "Could not reach Microsoft. Check the server's internet connection."), 502);
+    }
+});
+
+admin.MapGet("/auth/onedrive/wait", (HttpContext c) =>
+{
+    DeviceFlow? flow = null;
+    try { flow = flows.Get(oauthState.Unprotect(c.Request.Cookies[FlowCookie] ?? "")); } catch (CryptographicException) { }
+    if (flow is null) return Html(Ui.Error("This sign-in session expired or is not yours. Please start again."), 400);
+    if (flow.Status == "done") { c.Response.Cookies.Delete(FlowCookie); return Results.Redirect("/"); }
+    return Html(Ui.DeviceWait(flow));
+});
+
+admin.MapPost("/auth/google/finish", async (HttpContext c, ILogger<Program> log) =>
+{
+    string[]? st = null;
+    try { st = oauthState.Unprotect(c.Request.Cookies[GoogleCookie] ?? "").Split('|'); } catch (CryptographicException) { }
+    if (st is not { Length: 2 }) return Html(Ui.Error("Sign-in session expired. Please start again."), 400);
+    var code = OAuthClient.ResolvePasted(c.Request.Form["pasted"], st[0], out var error);
+    if (code is null) return Html(Ui.Error(error!), 400);
+    c.Response.Cookies.Delete(GoogleCookie);
+    try
+    {
+        var t = await oauth.ExchangeGoogleAsync(code, st[1], c.RequestAborted);
+        if (t.RefreshToken is null) return Html(Ui.Error("Google did not return a refresh token. Remove Syzygy's access in your Google account settings and try again."), 400);
+        var p = await oauth.ProfileAsync(ProviderKind.GoogleDrive, t.AccessToken, c.RequestAborted);
+        tokens.Forget(accounts.Upsert(ProviderKind.GoogleDrive, p.Email, p.DisplayName, t.RefreshToken));
         return Results.Redirect("/");
     }
     catch (Exception e) when (e is not OperationCanceledException)
     {
-        log.LogWarning("OAuth callback failed for {Kind}: {Message}", kind, e.Message);
-        return Html(Ui.Error("Could not complete sign-in. Check the server log and try again."), 502);
+        log.LogWarning("Google sign-in failed: {Message}", e.Message);
+        return Html(Ui.Error(e is OAuthException oe ? OAuthClient.Explain(oe.Error, oe.Description) : "Could not complete sign-in. Check the server log and try again."), 502);
     }
 });
 

@@ -48,6 +48,29 @@ public static class Ui
         <main><h1>Something went wrong</h1><p role="alert">{H(message)}</p><p><a href="/">Back to Syzygy</a></p></main>
         """);
 
+    public static string DeviceWait(DeviceFlow f) => $"""
+        <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">{(f.Status == "failed" ? "" : "<meta http-equiv=\"refresh\" content=\"3\">")}<title>Add OneDrive account - Syzygy</title><style>{Css}</style></head><body>
+        <main><h1>Add OneDrive account</h1>
+        <ol><li>Open <a href="{H(f.Code.VerificationUri)}" target="_blank" rel="noopener">{H(f.Code.VerificationUri)}</a> (opens in a new tab).</li>
+        <li>Enter this code:
+        <p><strong class="code" id="usercode" aria-label="Sign-in code">{H(f.Code.UserCode)}</strong></p>
+        <p><input readonly value="{H(f.Code.UserCode)}" aria-label="Sign-in code, select to copy" onfocus="this.select()" size="14"></p></li>
+        <li>Sign in and approve access.</li></ol>
+        <p>The code expires at {f.ExpiresUtc:HH:mm} UTC.</p>
+        {(f.Status == "failed" ? $"<p class=\"msg\" role=\"alert\">{H(f.Error)}</p><p><a href=\"/\">Back to Syzygy</a></p>" : "<p role=\"status\">Waiting for you to finish signing in\u2026 This page refreshes by itself.</p><p><a href=\"/\">Cancel</a></p>")}
+        </main></body></html>
+        """;
+
+    public static string GooglePaste(string csrf, string authUrl, string? error) => Layout("Add Google Drive account", $"""
+        <main><h1>Add Google Drive account</h1>
+        <ol><li><a href="{H(authUrl)}" target="_blank" rel="noopener">Open this link and approve access</a> (opens in a new tab).</li>
+        <li>Your browser will then show a "can't connect" or "site can't be reached" page. That's expected. Copy the whole address from the address bar and paste it here.</li></ol>
+        <form method="post" action="/auth/google/finish">{csrf}
+        <p><label for="pasted">Address from the address bar</label></p>
+        <p><textarea id="pasted" name="pasted" rows="4" cols="60" required autocomplete="off" spellcheck="false"></textarea></p>
+        <p><button type="submit">Submit</button> <a href="/">Cancel</a></p></form></main>
+        """);
+
     public static string Home(string csrf, Config cfg, OAuthClient oauth, List<Account> accounts, List<Device> devices,
         List<MirrorJob> jobs, string? newCode, string? message)
     {
@@ -63,7 +86,7 @@ public static class Ui
             var id = "why-" + OAuthClient.Slug(k);
             sb.Append($"""<form class="inline" method="post" action="/auth/{OAuthClient.Slug(k)}/start">{csrf}<button type="submit"{(ok ? "" : $" disabled aria-describedby=\"{id}\"")}>Add {KindName(k)}</button></form> """);
             if (!ok)
-                sb.Append($"""<span id="{id}" class="note">{(k == ProviderKind.OneDrive ? "MS_CLIENT_ID / MS_CLIENT_SECRET" : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")} not set on the server.</span> """);
+                sb.Append($"""<span id="{id}" class="note">{(k == ProviderKind.OneDrive ? "MS_CLIENT_ID" : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET")} not set on the server.</span> """);
         }
         sb.Append("</div>");
         if (accounts.Count == 0) sb.Append("<p>No accounts yet.</p>");

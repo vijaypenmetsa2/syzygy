@@ -82,7 +82,7 @@ public sealed class StatusForm : Form
         var url = _server.Text.Trim();
         if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
         {
-            _pairResult.Text = "Enter the server URL, e.g. https://syzygy.your-tailnet.ts.net";
+            _pairResult.Text = "Enter the server URL, e.g. http://my-server:8787";
             _server.Focus();
             return;
         }

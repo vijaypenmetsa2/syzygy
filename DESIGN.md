@@ -44,7 +44,7 @@ See the file. Summary:
 
 ## Server (Syzygy.Server)
 
-Config (env vars): `SYZYGY_PUBLIC_URL` (e.g. `https://syzygy.tailnet-xyz.ts.net`, used for OAuth redirect URIs), `SYZYGY_ADMIN_PASSWORD`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SYZYGY_DATA` (default `/data`). Listens on HTTP :8080; HTTPS is provided by `tailscale serve` in front.
+Config (env vars): `SYZYGY_ADMIN_PASSWORD` (the only required one), `MS_CLIENT_ID` (enables OneDrive; public client, no secret), `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` (enables Google; a "Desktop app" client, its secret is not confidential), `SYZYGY_DATA` (default `/data`). No public URL is needed: the server listens on plain HTTP (:8080 by default, e.g. :8787 in deploy) and is reached as `http://<server>:8787` over Tailscale, which encrypts the link. Auth cookies use `SameAsRequest` so they work over http.
 
 Storage: SQLite `{SYZYGY_DATA}/syzygy.db` via Microsoft.Data.Sqlite (plain SQL, no EF). Refresh tokens encrypted with ASP.NET Data Protection, keys persisted in `{SYZYGY_DATA}/keys`.
 
@@ -52,10 +52,10 @@ Tables: `accounts(id TEXT PK, kind TEXT, display_name TEXT, email TEXT, refresh_
 
 Web UI (Razor Pages or plain HTML from minimal APIs, no JS framework; must be accessible: labels, focusable buttons): cookie login with the admin password → accounts list (add OneDrive / add Google / remove), devices list (generate pairing code, revoke), mirror jobs (target path, interval ≥ 1 min, enable, last run/status, "run now").
 
-OAuth:
-- Microsoft: authority `https://login.microsoftonline.com/common/oauth2/v2.0/`, scopes `offline_access Files.ReadWrite.All User.Read`, redirect `{PUBLIC_URL}/auth/onedrive/callback`. Microsoft rotates refresh tokens: always store the new one.
-- Google: `https://accounts.google.com/o/oauth2/v2/auth`, scopes `https://www.googleapis.com/auth/drive openid email`, `access_type=offline&prompt=consent`, redirect `{PUBLIC_URL}/auth/google/callback`.
-- `state` parameter = random, bound to the login cookie (CSRF). PKCE for both.
+OAuth (no redirect ever lands on the server):
+- Microsoft: OAuth 2.0 device code flow as a public client, no secret. "Add OneDrive account" POSTs `https://login.microsoftonline.com/common/oauth2/v2.0/devicecode` (`client_id`, scope `offline_access Files.ReadWrite.All User.Read`). The UI shows the `user_code` (large, copyable), a link to `verification_uri`, the expiry and "Waiting for you to finish signing in…". A background task polls `.../token` (`grant_type=urn:ietf:params:oauth:grant-type:device_code`) at the returned `interval`: `authorization_pending` keeps waiting, `slow_down` adds 5 s, `expired_token` / `access_denied` / `authorization_declined` fail. Pending flows live in memory under a random id, referenced by a protected cookie (so only the admin who started one can see it) and dropped after the code expires. The waiting page reloads itself every 3 s (`<meta refresh>`) and redirects to `/` once the account is added; failures show a plain-language message plus the provider's `error_description` (consent errors such as `AADSTS65001` say an organization admin must approve the app). Refresh requests: `client_id`, `grant_type=refresh_token`, `refresh_token`, `scope`; never a secret. Microsoft rotates refresh tokens: always store the new one.
+- Google: Desktop-app client, loopback redirect + paste-back. "Add Google Drive account" builds `https://accounts.google.com/o/oauth2/v2/auth` with `redirect_uri=http://127.0.0.1:53682/` (any loopback port is allowed for Desktop clients), PKCE S256, random `state`, `access_type=offline`, `prompt=consent`, scopes `https://www.googleapis.com/auth/drive openid email`. State + verifier go in a short-lived protected cookie. The page tells the admin to open the link, approve, ignore the browser's "can't connect" page, and paste the whole address from the address bar. The server accepts a full URL (whitespace tolerated) or a bare code, checks `state` when present (a bare code is accepted because a pending flow exists for the session), turns `error=access_denied` / `admin_policy_enforced` / `org_internal` into a message (the latter two point at the school/organization admin), and exchanges the code at `https://oauth2.googleapis.com/token` with the same redirect URI, client id + secret and `code_verifier`.
+- "Reconnect" for an account flagged `reauth_required` starts the same flow for its provider; the account is upserted by provider + email.
 
 Device API (JSON, `Authorization: Bearer {deviceToken}`; only SHA-256 of the token is stored):
 - `POST /api/pair` `{ "code": "ABCD-1234", "deviceName": "DESKTOP-1" }` → `{ "deviceToken": "..." }`. Codes: single use, 10 min expiry, generated in the UI. Rate-limit failed attempts.

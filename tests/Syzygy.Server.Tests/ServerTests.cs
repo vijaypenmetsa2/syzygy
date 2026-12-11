@@ -36,7 +36,6 @@ public class ServerTests : IDisposable
     [Fact]
     public async Task DeviceApi_RejectsBadToken_AcceptsPairedToken()
     {
-        Environment.SetEnvironmentVariable("SYZYGY_PUBLIC_URL", "http://localhost");
         Environment.SetEnvironmentVariable("SYZYGY_ADMIN_PASSWORD", "pw");
         Environment.SetEnvironmentVariable("SYZYGY_DATA", _dir);
         await using var f = new WebApplicationFactory<Program>();
@@ -68,7 +67,7 @@ public class ServerTests : IDisposable
     {
         var accounts = new Accounts(NewDb(), DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(_dir, "keys"))));
         var idp = new FakeIdp(body, status);
-        var cfg = new Config("http://localhost", "pw", new Creds("id", "secret"), null, _dir);
+        var cfg = new Config("pw", "ms-id", null, _dir);
         var id = accounts.Upsert(ProviderKind.OneDrive, "a@b.c", "A", "refresh1");
         return (new TokenService(accounts, new OAuthClient(cfg, new HttpClient(idp))), accounts, id, idp);
     }

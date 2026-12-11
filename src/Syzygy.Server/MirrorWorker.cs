@@ -45,6 +45,17 @@ public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accoun
         }
     }
 
+    IMirrorTarget NewLocal(MirrorJob job)
+    {
+        // Also checked at run time: jobs saved before the mirror root existed must not escape it.
+        if (!cfg.IsUnderMirrorRoot(job.TargetPath)) throw new InvalidOperationException($"Target must be under {cfg.MirrorRoot}; edit the job");
+        return new LocalTarget(job.TargetPath);
+    }
+
+    IMirrorTarget NewFtps(MirrorJob job) =>
+        new FtpsTarget(job.Ftps ?? throw new InvalidOperationException("FTPS settings are missing; edit the job"),
+            jobs.GetFtpPassword(job.AccountId) ?? throw new InvalidOperationException("FTPS password is not set; edit the job"));
+
     async Task Run(MirrorJob job, CancellationToken ct)
     {
         string status;
@@ -54,10 +65,9 @@ public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accoun
             try
             {
                 var acc = accounts.Get(job.AccountId) ?? throw new InvalidOperationException("Account no longer exists");
-                // Also checked at run time: jobs saved before the mirror root existed must not escape it.
-                if (!cfg.IsUnderMirrorRoot(job.TargetPath)) throw new InvalidOperationException($"Target must be under {cfg.MirrorRoot}; edit the job");
+                await using IMirrorTarget target = job.IsFtps ? NewFtps(job) : NewLocal(job);
                 var drive = CloudDriveFactory.Create(acc.Kind, new TokenSource(tokens, acc.Id), _http);
-                status = await mirror.RunAsync(acc.Id, job.TargetPath, drive, ct, confirmed: job.Due);
+                status = await mirror.RunAsync(acc.Id, target, drive, ct, confirmed: job.Due);
             }
             finally { _slots.Release(); }
         }

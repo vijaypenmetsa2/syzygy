@@ -28,6 +28,13 @@ public sealed class Db
               account_id TEXT NOT NULL, cloud_id TEXT NOT NULL, rel_path TEXT NOT NULL, version TEXT,
               is_folder INTEGER NOT NULL, PRIMARY KEY(account_id, cloud_id));
             """);
+        // Safe on old databases: add whichever columns are missing.
+        var have = Query("PRAGMA table_info(mirror_jobs)", r => r.GetString(1)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (col, def) in new[] {
+            ("due", "INTEGER NOT NULL DEFAULT 0"), ("dest_kind", "TEXT NOT NULL DEFAULT 'local'"), ("ftp_host", "TEXT"),
+            ("ftp_port", "INTEGER NOT NULL DEFAULT 21"), ("ftp_user", "TEXT"), ("ftp_password_enc", "TEXT"), ("ftp_folder", "TEXT"),
+            ("ftp_tls", "TEXT NOT NULL DEFAULT 'explicit'"), ("ftp_cert_sha256", "TEXT") })
+            if (!have.Contains(col)) Exec($"ALTER TABLE mirror_jobs ADD COLUMN {col} {def}");
     }
 
     public static string Now() => DateTime.UtcNow.ToString("o");

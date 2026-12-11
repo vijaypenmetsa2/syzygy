@@ -21,7 +21,7 @@ public class MirrorTests : IDisposable
     }
     public void Dispose() { try { Directory.Delete(_dir, true); } catch { } }
 
-    sealed class FakeDrive : ICloudDrive
+    internal sealed class FakeDrive : ICloudDrive
     {
         public Dictionary<string, CloudItem> Items = new();
         public Dictionary<string, string> Content = new();

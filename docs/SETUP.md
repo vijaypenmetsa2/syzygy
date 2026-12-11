@@ -55,7 +55,8 @@ mkdir syzygy && cd syzygy
 # copy deploy/docker-compose.yml and deploy/.env.example from the repo into this folder
 cp .env.example .env
 # edit .env with your values (see section 6); BIND_ADDRESS is required
-sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
+# only for "Server folder" mirror jobs (not needed for FTPS): create the folder and uncomment the volume line in docker-compose.yml
+# sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
 docker compose up -d
 ```
 
@@ -84,6 +85,18 @@ Repeat for more accounts. Each account can be personal or school/work.
 
 If the **Add** button is greyed out, the matching value (`MS_CLIENT_ID` or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) is not set on the server. Either provider can be left out.
 
+### Back up to a NAS over FTPS
+
+The mirror can copy an account's files straight to a NAS over FTPS. Nothing is mounted on the Linux server and no Docker volume is needed; everything is set in the web page.
+
+1. **Enable FTPS on the NAS.** On a Synology: **Control Panel → File Services → FTP**, tick **Enable FTP service with FTPS (encrypted)** (Explicit, port 21 by default). Other NAS brands have a similar FTP/FTPS switch. Plain FTP without TLS is not supported.
+2. **Create a dedicated user** (for example `syzygy`) with write access to **one** shared folder only, and no other permissions. Create a folder for the backup inside that share, such as `/Backups/OneDrive`. Syzygy deletes anything in the remote folder that is not in the cloud, so use a folder that is empty and used for nothing else (the first run refuses a non-empty folder).
+3. In Syzygy, under **Mirror jobs**, pick the account, choose **FTPS server**, and fill in: **Host** (`nas.local` or `192.168.1.20`; the server must be able to reach it), **Port** (21 for Explicit/FTPES, 990 for Implicit), **TLS mode**, **Username**, **Password**, **Remote folder** (`/Backups/OneDrive`). Set the interval, tick **Enabled**, and **Save**.
+4. Click **Test connection**. A NAS usually has a self-signed certificate, so the first test stops and shows the certificate's SHA-256 fingerprint, subject and expiry (your password is not sent yet). Compare the fingerprint with the one your NAS shows for its certificate (Synology: **Control Panel → Security → Certificate**), then click **Trust this certificate**. Test again: it should say the login worked and the folder is writable.
+5. Click **Run now** for the first copy. The status line reads like `OK — 128 uploaded, 3 deleted, 1.2 GB`.
+
+Notes: Syzygy remembers the trusted fingerprint with the job and afterwards accepts only that certificate (or one the server's system trusts for that host name). If the NAS certificate changes (renewed or replaced), the job fails with "Certificate changed — review and trust again": run Test connection, check the new fingerprint, and trust it again. Changing the host, port or TLS mode clears the trusted certificate; changing the host, port, folder or destination also restarts the mirror from a full listing. The password is stored encrypted and never shown again; leave the field blank to keep it. The FTPS server must allow passive-mode data connections from the Syzygy server.
+
 ---
 
 ## 5. Deploy with Dockhand
@@ -92,12 +105,12 @@ GitHub builds the server image automatically on every push (`ghcr.io/vijaypenmet
 
 1. **Let Dockhand pull the image.** The repo and image are public, so you normally need no registry login: skip to the next step. Only if the package is private, create a token: on GitHub go to **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**, tick only **read:packages**, and copy the token. (Fine-grained tokens don't work with the container registry.) In Dockhand, add a registry: **URL** `ghcr.io`, **username** your GitHub username, **password** the token.
    The image contains only the compiled server, no secrets. If the package is private you need a `read:packages` token; to make it public: GitHub → your profile → **Packages** → `syzygy` → **Package settings** → **Change visibility** → Public.
-2. **Prepare the mirror folder** on the server machine (skip if you won't use the mirror):
+2. **Prepare the mirror folder** on the server machine (only for "Server folder" mirror jobs; skip it if you back up to a NAS over FTPS, see "Back up to a NAS over FTPS" above, and uncomment the `/mirror` volume line in the compose file if you do use it):
    ```
    sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
    ```
 3. In Dockhand, **Stacks → Create**, name it `syzygy`, and paste the contents of [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) as the compose file.
-4. Add these **stack environment variables** (values from your notes): `SYZYGY_ADMIN_PASSWORD`, `MS_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BIND_ADDRESS`, `MIRROR_HOST_PATH` (e.g. `/srv/syzygy-mirror`).
+4. Add these **stack environment variables** (values from your notes): `SYZYGY_ADMIN_PASSWORD`, `MS_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BIND_ADDRESS`, and `MIRROR_HOST_PATH` (e.g. `/srv/syzygy-mirror`) only if you use "Server folder" mirror jobs.
 5. **Deploy.** The container listens on host port **8787**, bound to `BIND_ADDRESS`.
 6. **Updating:** after a new push to `main` finishes building on GitHub (the repo's **Actions** tab), click **Pull / Redeploy** on the stack in Dockhand. The database survives because it lives in the `syzygy-data` volume.
 
@@ -116,8 +129,8 @@ Dockhand's menus may be named slightly differently in your version.
 | `GOOGLE_CLIENT_ID` | Google OAuth Client ID from section 2. Leave empty to disable Google Drive. |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth Client secret from section 2. Leave empty to disable Google Drive. |
 | `BIND_ADDRESS` | The server's Tailscale IP from `tailscale ip -4` (e.g. `100.64.0.1`), so port 8787 is reachable only over Tailscale and not your LAN. Required. |
-| `MIRROR_HOST_PATH` | Folder on the server machine that the scheduled mirror writes into. It appears as `/mirror` in the container. Must be writable by uid 1654. |
-| `SYZYGY_MIRROR_ROOT` | Optional. Mirror target paths entered in the UI must be inside this folder. Default `/mirror`. |
+| `MIRROR_HOST_PATH` | Only for the "Server folder" mirror destination (not needed for FTPS). Folder on the server machine that the mirror writes into. It appears as `/mirror` in the container once the volume line in the compose file is enabled. Must be writable by uid 1654. |
+| `SYZYGY_MIRROR_ROOT` | Optional. Server-folder mirror paths entered in the UI must be inside this folder. Default `/mirror`. |
 | `SYZYGY_ALLOWED_HOSTS` | Optional. Comma-separated extra hostnames accepted in the `Host` header. IP addresses, `localhost` and `*.ts.net` are always accepted; anything else gets 400 (DNS-rebinding protection). |
 | `SYZYGY_KEYS_DIR` | Optional hardening. Where the encryption keys are stored (default `{SYZYGY_DATA}/keys`). Put them on a separate mount so a copy of the database alone cannot decrypt the refresh tokens. |
 

@@ -9,6 +9,15 @@ static class Program
     {
         ApplicationConfiguration.Initialize();
         if (args.Contains("--preview-ui", StringComparer.OrdinalIgnoreCase)) { Application.Run(PreviewForm()); return; }
+        if (args.Contains("--quit", StringComparer.OrdinalIgnoreCase))
+        {
+            // Used by the installer: ask the running instance to exit cleanly. No-op when none is running.
+            if (EventWaitHandle.TryOpenExisting(TrayApp.QuitEventName, out var quit)) { quit.Set(); quit.Dispose(); }
+            // Block until the tray app is gone (max 15 s) so the installer can replace or unregister it safely.
+            var me = Environment.ProcessId;
+            for (var i = 0; i < 60 && System.Diagnostics.Process.GetProcessesByName("Syzygy.Client").Any(p => p.Id != me); i++) Thread.Sleep(250);
+            return;
+        }
         using var mutex = new Mutex(true, @"Local\Syzygy.Client.SingleInstance", out var first);
         var unregister = args.Contains("--unregister", StringComparer.OrdinalIgnoreCase);
 
@@ -27,7 +36,8 @@ static class Program
             try
             {
                 CloudFilesHost.Unregister();
-                MessageBox.Show("The Syzygy sync root was unregistered. Files in the sync folder were left in place.", "Syzygy");
+                if (!args.Contains("--silent", StringComparer.OrdinalIgnoreCase))
+                    MessageBox.Show("The Syzygy sync root was unregistered. Files in the sync folder were left in place.", "Syzygy");
             }
             catch (Exception ex)
             {
@@ -64,6 +74,8 @@ sealed class TrayApp : ApplicationContext
     readonly StatusForm _form;
     readonly ToolStripMenuItem _pause = new("&Pause sync");
     readonly System.Windows.Forms.Timer _tooltip = new() { Interval = 2000 };
+    public const string QuitEventName = @"Local\Syzygy.Client.Quit";
+    readonly EventWaitHandle _quit = new(false, EventResetMode.AutoReset, QuitEventName);
 
     public TrayApp()
     {
@@ -97,7 +109,7 @@ sealed class TrayApp : ApplicationContext
         };
         _tray.DoubleClick += (_, _) => OpenFolder();
 
-        _tooltip.Tick += (_, _) => UpdateTooltip();
+        _tooltip.Tick += (_, _) => { if (_quit.WaitOne(0)) Quit(); else UpdateTooltip(); };
         _tooltip.Start();
         _engine.Start();
         if (!_settings.IsPaired) ShowForm();
@@ -143,6 +155,7 @@ sealed class TrayApp : ApplicationContext
         _engine.Stop();
         _tray.Dispose();
         _form.Dispose();
+        _quit.Dispose();
         ExitThread();
     }
 }

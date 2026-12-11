@@ -1,27 +1,26 @@
+using System.Text;
 using Syzygy.Core;
 
 namespace Syzygy.Server;
 
-/// <summary>Applies one change set from a cloud drive to a local folder so that folder becomes an exact copy.</summary>
+/// <summary>Applies one change set from a cloud drive to a target (local folder or FTPS server) so that it becomes an exact copy.</summary>
 public sealed class Mirror(Db db)
 {
-    const string TmpDir = ".syzygy-tmp";
-    const string MarkerFile = ".syzygy-mirror";
+    public const string TmpDir = ".syzygy-tmp";
+    public const string MarkerFile = ".syzygy-mirror";
     sealed record Entry(string Rel, string? Version, bool IsFolder);
 
-    /// <summary>Returns a status line. <paramref name="confirmed"/> (Run now) allows a mass delete. Throws on failure; the cursor is then left untouched so the next run retries.</summary>
+    /// <summary>Local-folder convenience overload.</summary>
     public async Task<string> RunAsync(string accountId, string target, ICloudDrive drive, CancellationToken ct, bool confirmed = false)
     {
-        var root = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        try { Directory.CreateDirectory(root); }
-        catch (Exception e) { throw new IOException($"Cannot create target folder: {e.Message}", e); }
-        if (IsLink(root)) throw new IOException("Target folder is a symlink or reparse point; refusing to follow it.");
+        await using var t = new LocalTarget(target);
+        return await RunAsync(accountId, t, drive, ct, confirmed);
+    }
 
-        // Mirroring deletes anything not in the cloud, so only ever take over an empty folder or one this account already owns.
-        var marker = Path.Combine(root, MarkerFile);
-        if (File.Exists(marker) ? File.ReadAllText(marker).Trim() != accountId : Directory.EnumerateFileSystemEntries(root).Any())
-            throw new IOException("Target folder is not empty and was not created by this mirror job. Choose an empty folder.");
-        File.WriteAllText(marker, accountId);
+    /// <summary>Returns a status line. <paramref name="confirmed"/> (Run now) allows a mass delete. Throws on failure; the cursor is then left untouched so the next run retries.</summary>
+    public async Task<string> RunAsync(string accountId, IMirrorTarget target, ICloudDrive drive, CancellationToken ct, bool confirmed = false)
+    {
+        await target.PrepareAsync(accountId, ct);
 
         var cursor = db.Query("SELECT cursor FROM mirror_jobs WHERE account_id=$a",
             r => r.IsDBNull(0) ? null : r.GetString(0), ("$a", accountId)).FirstOrDefault();
@@ -37,28 +36,7 @@ public sealed class Mirror(Db db)
 
         int downloaded = 0, deleted = 0;
         long bytes = 0;
-        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        // Every write/move/delete goes through here, so a symlink planted inside the target can never redirect it.
-        string Resolve(string rel)
-        {
-            var full = Path.GetFullPath(Path.Combine(root, rel));
-            if (!full.StartsWith(root + Path.DirectorySeparatorChar, cmp)) throw new IOException($"Path escapes target: {rel}");
-            var cur = root;
-            foreach (var part in full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar))
-            {
-                cur = Path.Combine(cur, part);
-                if (IsLink(cur)) throw new IOException($"Refusing to follow symlink or reparse point: {rel}");
-            }
-            return full;
-        }
-
-        void DeleteLocal(string rel)
-        {
-            var p = Resolve(rel);
-            if (Directory.Exists(p)) Directory.Delete(p, true);
-            else if (File.Exists(p)) File.Delete(p);
-        }
+        Task DeleteLocal(string rel) => target.DeleteAsync(rel, ct);
 
         List<string> Descendants(string rel) =>
             items.Where(kv => kv.Value.Rel.StartsWith(rel + "/", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList();
@@ -75,27 +53,11 @@ public sealed class Mirror(Db db)
             }
         }
 
-        async Task Download(CloudItem u, string dest)
-        {
-            var tmpDir = Resolve(TmpDir);
-            Directory.CreateDirectory(tmpDir);
-            var tmp = Path.Combine(tmpDir, Guid.NewGuid().ToString("N"));
-            try
-            {
-                if (u.IsNativeDoc) await File.WriteAllTextAsync(tmp, $"[InternetShortcut]\r\nURL={u.WebUrl}\r\n", ct);
-                else
-                {
-                    await using var s = await drive.DownloadAsync(u.Id, 0, null, ct);
-                    await using var f = File.Create(tmp);
-                    await s.CopyToAsync(f, ct);
-                }
-                File.SetLastWriteTimeUtc(tmp, u.Modified.UtcDateTime);
-                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                if (Directory.Exists(dest)) Directory.Delete(dest, true);
-                File.Move(tmp, dest, overwrite: true);
-            }
-            finally { File.Delete(tmp); }
-        }
+        Task Download(CloudItem u, string dest) => target.WriteFileAsync(dest,
+            async c => u.IsNativeDoc
+                ? new MemoryStream(Encoding.UTF8.GetBytes($"[InternetShortcut]\r\nURL={u.WebUrl}\r\n"))
+                : await drive.DownloadAsync(u.Id, 0, null, c),
+            u.Modified, ct);
 
         var deletedIds = cs.DeletedIds.ToHashSet();
         var upserted = cs.Upserts.Select(u => u.Id).ToHashSet();
@@ -124,21 +86,19 @@ public sealed class Mirror(Db db)
                 items.TryGetValue(u.Id, out var old);
                 if (old is not null && old.IsFolder != u.IsFolder)
                 {
-                    DeleteLocal(old.Rel);
+                    await DeleteLocal(old.Rel);
                     foreach (var d in Descendants(old.Rel)) items.Remove(d);
                     items.Remove(u.Id);
                     old = null;
                 }
 
                 var rel = Unique(parentRel, Clean(u.IsNativeDoc && !u.IsFolder ? u.Name + ".url" : u.Name), u.IsFolder, u.Id, deletedIds);
-                var dest = Resolve(rel);
+                var dest = rel;
 
                 if (old is not null && old.Rel != rel)
                 {
-                    var src = Resolve(old.Rel);
-                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-                    if (u.IsFolder && Directory.Exists(src)) Directory.Move(src, dest);
-                    else if (!u.IsFolder && File.Exists(src)) File.Move(src, dest, overwrite: true);
+                    await target.EnsureDirAsync(ParentOf(rel), false, ct);
+                    await target.MoveAsync(old.Rel, rel, u.IsFolder, ct);
                     if (byPath.TryGetValue(old.Rel, out var o) && o == u.Id) byPath.Remove(old.Rel);
                     if (u.IsFolder)
                         foreach (var d in Descendants(old.Rel))
@@ -151,10 +111,9 @@ public sealed class Mirror(Db db)
 
                 if (u.IsFolder)
                 {
-                    if (File.Exists(dest)) File.Delete(dest);
-                    Directory.CreateDirectory(dest);
+                    await target.EnsureDirAsync(dest, true, ct);
                 }
-                else if (old is null || u.Version is null || u.Version != old.Version || !File.Exists(dest))
+                else if (old is null || u.Version is null || u.Version != old.Version || !await target.FileExistsAsync(dest, ct))
                 {
                     await Download(u, dest);
                     downloaded++;
@@ -172,7 +131,7 @@ public sealed class Mirror(Db db)
                 // If another item already took over this path, leave the disk alone.
                 if (byPath.TryGetValue(e.Rel, out var owner) && owner != id) continue;
                 byPath.Remove(e.Rel);
-                DeleteLocal(e.Rel);
+                await DeleteLocal(e.Rel);
                 foreach (var d in Descendants(e.Rel)) { byPath.Remove(items[d].Rel); items.Remove(d); }
                 deleted++;
             }
@@ -184,14 +143,14 @@ public sealed class Mirror(Db db)
                     if (byPath.TryGetValue(items[id].Rel, out var o) && o == id) byPath.Remove(items[id].Rel);
                     items.Remove(id);
                 }
-                deleted += Sweep(root, "", byPath);
+                deleted += await Sweep(target, "", byPath, ct);
             }
         }
-        finally { try { Directory.Delete(Resolve(TmpDir), true); } catch { } }
+        finally { try { await target.CleanupAsync(); } catch { } }
 
         db.Transaction(Persist(accountId, items, cs.Cursor));
         var size = bytes >= 1_000_000_000 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0.0} MB";
-        return $"OK \u2014 {downloaded} downloaded, {deleted} deleted, {size}";
+        return $"OK \u2014 {downloaded} {target.CopyVerb}, {deleted} deleted, {size}";
     }
 
     IEnumerable<(string, (string, object?)[])> Persist(string accountId, Dictionary<string, Entry> items, string cursor)
@@ -203,37 +162,24 @@ public sealed class Mirror(Db db)
         yield return ("UPDATE mirror_jobs SET cursor=$c WHERE account_id=$a", [("$c", cursor), ("$a", accountId)]);
     }
 
-    // Deletes everything on disk that is not an expected path; returns how many top-level entries were removed.
-    static int Sweep(string dir, string rel, Dictionary<string, string> expected)
+    static string ParentOf(string rel) { var i = rel.LastIndexOf('/'); return i < 0 ? "" : rel[..i]; }
+
+    // Deletes everything on the target that is not an expected path; returns how many top-level entries were removed.
+    static async Task<int> Sweep(IMirrorTarget t, string rel, Dictionary<string, string> expected, CancellationToken ct)
     {
         var removed = 0;
-        foreach (var path in Directory.EnumerateFileSystemEntries(dir))
+        foreach (var e in await t.ListAsync(rel, ct))
         {
-            var childRel = (rel == "" ? "" : rel + "/") + Path.GetFileName(path);
+            var childRel = (rel == "" ? "" : rel + "/") + e.Name;
             if (rel == "" && childRel is TmpDir or MarkerFile) continue;
-            var isDir = Directory.Exists(path);
-            var isLink = new FileInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint);
-            if (!expected.ContainsKey(childRel))
-            {
-                if (isDir && !isLink) Directory.Delete(path, true);
-                else if (isDir) Directory.Delete(path);
-                else File.Delete(path);
-                removed++;
-            }
-            else if (isDir && !isLink) removed += Sweep(path, childRel, expected);
+            if (!expected.ContainsKey(childRel)) { await t.RemoveStrayAsync(childRel, e, ct); removed++; }
+            else if (e.IsDir && !e.IsLink) removed += await Sweep(t, childRel, expected, ct);
         }
         return removed;
     }
 
     static bool Reserved(string name) =>
         name.Equals(TmpDir, StringComparison.OrdinalIgnoreCase) || name.Equals(MarkerFile, StringComparison.OrdinalIgnoreCase);
-
-    // Attributes is -1 for a missing path, so check it before testing the flag.
-    static bool IsLink(string path)
-    {
-        var i = new FileInfo(path);
-        return i.LinkTarget is not null || (int)i.Attributes != -1 && i.Attributes.HasFlag(FileAttributes.ReparsePoint);
-    }
 
     /// <summary>Makes a cloud name safe as one path segment on Linux and Windows/SMB.</summary>
     public static string Clean(string name)

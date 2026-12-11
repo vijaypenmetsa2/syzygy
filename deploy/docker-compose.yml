@@ -21,9 +21,10 @@ services:
     volumes:
       # Database and encryption keys. A named volume, so it survives redeploys and needs no chown.
       - syzygy-data:/data
-      # Mirror target. Mirror paths entered in the web UI must be under /mirror.
-      # The host folder must be writable by the container's uid 1654.
-      - ${MIRROR_HOST_PATH:-./mirror}:/mirror
+      # Only needed for mirror jobs whose destination is "Server folder" (FTPS jobs need no volume).
+      # Uncomment to use it; paths entered in the web UI must then be under /mirror, and the host folder
+      # must be writable by the container's uid 1654. Existing setups that use Server folder jobs: keep this line.
+      # - ${MIRROR_HOST_PATH:-./mirror}:/mirror
 
 volumes:
   syzygy-data:

@@ -5,6 +5,10 @@ using Syzygy.Core;
 
 namespace Syzygy.Server;
 
+/// <summary>Posted mirror form values, shown again after Test connection / a validation error. Never contains the password.</summary>
+public sealed record MirrorDraft(string AccountId, string Dest, string TargetPath, string Host, string Port, string User,
+    string Folder, bool Implicit, string Interval, bool Enabled, FtpsProbeResult? Probe = null, string? Pending = null);
+
 public static class Ui
 {
     public static string H(string? s) => WebUtility.HtmlEncode(s ?? "");
@@ -16,6 +20,11 @@ public static class Ui
 
     public const string AppJs = """
         document.addEventListener('submit',function(e){var m=e.target.getAttribute&&e.target.getAttribute('data-confirm');if(m&&!confirm(m))e.preventDefault();});
+        function syncDest(f){var r=f.querySelector('input[name=dest]:checked');if(!r)return;f.querySelectorAll('[data-dest]').forEach(function(x){x.hidden=x.getAttribute('data-dest')!==r.value;});}
+        document.addEventListener('change',function(e){var t=e.target,f=t.form;if(!f||!f.querySelector('[data-dest]'))return;
+        if(t.name==='dest')syncDest(f);
+        if(t.name==='ftpTls'){var p=f.querySelector('[name=ftpPort]');if(p&&(p.value==='21'||p.value==='990'))p.value=t.value==='implicit'?'990':'21';}});
+        document.querySelectorAll('form').forEach(syncDest);
         """;
 
     const string Css = """
@@ -65,7 +74,14 @@ public static class Ui
         fieldset{border:0;margin:0;padding:0;min-width:0}
         legend{padding:0;float:left;width:100%}
         .field{display:grid;gap:.35rem;padding:.8rem 1rem;border-top:1px solid var(--sep)}
-        .field label{font-weight:500}
+        .field label,.field .lbl{font-weight:500}
+        [hidden]{display:none!important}
+        .seg{display:flex;gap:.25rem;background:var(--elev);border-radius:10px;padding:.2rem;max-width:26rem}
+        .seg label{flex:1;position:relative;text-align:center;border-radius:8px;padding:.4rem .6rem;cursor:pointer;font-weight:500}
+        .seg input{position:absolute;opacity:0;pointer-events:none}
+        .seg label:has(input:checked){background:var(--accfill);color:#fff}
+        .seg label:has(input:focus-visible){outline:2px solid var(--acc)}
+        .fp{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem;overflow-wrap:anywhere}
         .check{display:flex;align-items:center;min-height:2.75rem}
         .foot{display:flex;gap:.5rem;flex-wrap:wrap;padding:.8rem 1rem;border-top:1px solid var(--sep)}
         .note{color:var(--org);font-size:.875rem}
@@ -136,11 +152,23 @@ public static class Ui
         <p><button class="primary" type="submit">Submit</button> <a href="/" style="margin-left:.75rem">Cancel</a></p></form></main>
         """);
 
+    static string ProbeHtml(FtpsProbeResult p)
+    {
+        var sb = new StringBuilder($"""<div class="field" role="status"><p class="msg{(p.Ok ? "" : " err")}" style="margin:0">{H(p.Message)}</p>""");
+        if (p.Cert is { } c)
+        {
+            sb.Append($"""<div class="sub">Server certificate</div><div class="fp">SHA-256: {H(CertPolicy.Format(c.Sha256))}</div><div class="sub">Subject: {H(c.Subject)} &middot; Expires {c.NotAfterUtc:yyyy-MM-dd}</div>""");
+            if (p.NeedsTrust)
+                sb.Append($"""<div class="sub">Only trust it if this fingerprint matches the one your NAS shows for its FTPS certificate.</div><div><button type="submit" class="primary" formaction="/mirror/trust" formnovalidate name="trustFp" value="{H(c.Sha256)}">Trust this certificate</button></div>""");
+        }
+        return sb.Append("</div>").ToString();
+    }
+
     static string Row(string icon, string title, string sub, string pill, string acts) =>
         $"""<li class="row">{icon}<div class="main"><div class="title">{title}</div><div class="sub">{sub}</div></div>{pill}<div class="acts">{acts}</div></li>""";
 
     public static string Home(string csrf, Config cfg, OAuthClient oauth, List<Account> accounts, List<Device> devices,
-        List<MirrorJob> jobs, string? newCode, string? message)
+        List<MirrorJob> jobs, string? newCode, string? message, MirrorDraft? draft = null)
     {
         var sb = new StringBuilder();
         sb.Append("<main><h1>Syzygy</h1>");
@@ -191,25 +219,48 @@ public static class Ui
         sb.Append($"""<form method="post" action="/devices/code">{csrf}<button type="submit" class="primary">Generate pairing code</button></form></section>""");
 
         // Mirror jobs
-        sb.Append("""<section aria-labelledby="h-mir"><h2 id="h-mir">Mirror jobs</h2><p class="sub">Copy an account's files to a folder on the server's disk on a schedule.</p>""");
+        sb.Append("""<section aria-labelledby="h-mir"><h2 id="h-mir">Mirror jobs</h2><p class="sub">Copy an account's files on a schedule to an FTPS server (such as your NAS) or to a folder on the server.</p>""");
         if (accounts.Count == 0) sb.Append("<p class=\"sub\">Add an account first.</p>");
         foreach (var a in accounts)
         {
             var j = jobs.FirstOrDefault(x => x.AccountId == a.Id);
+            var d = draft?.AccountId == a.Id ? draft : null;
             var n = H(a.Id);
             var pill = j is null ? Pill("", "Not set up")
                 : j.LastStatus?.StartsWith("Failed", StringComparison.OrdinalIgnoreCase) == true ? Pill("bad", "Failed")
                 : j.LastStatus?.StartsWith("Refused", StringComparison.OrdinalIgnoreCase) == true ? Pill("warn", "Needs review")
                 : !j.Enabled ? Pill("", "Paused")
                 : j.LastStatus is null ? Pill("warn", "Not run yet") : Pill("ok", "Healthy");
+            var dest = d?.Dest ?? j?.DestKind ?? "ftps";
+            var f = j?.Ftps;
+            var impl = d?.Implicit ?? f?.Implicit ?? false;
+            string Chk(bool b) => b ? " checked" : "";
+            var probe = d?.Probe is { } p ? ProbeHtml(p) : "";
+            var pinned = f?.CertSha256 is { Length: > 0 } fp ? $"""<div class="sub">Trusted certificate (SHA-256): <span class="fp">{H(CertPolicy.Format(fp))}</span></div>""" : "";
             sb.Append($"""
                 <form class="panel" method="post" action="/mirror/save">{csrf}<input type="hidden" name="accountId" value="{n}">
                 <fieldset><legend><div class="row">{Icon(a.Kind)}<div class="main"><div class="title">{KindName(a.Kind)}</div><div class="sub">{H(a.Email)}</div></div>{pill}</div></legend>
-                <div class="field"><label for="p-{n}">Target path</label><input id="p-{n}" name="targetPath" type="text" value="{H(j?.TargetPath)}" placeholder="{H(cfg.MirrorRoot)}/work"><small>Must be under {H(cfg.MirrorRoot)}</small></div>
-                <div class="field"><label for="i-{n}">Interval (minutes)</label><input id="i-{n}" name="intervalMinutes" type="number" min="1" step="1" value="{j?.IntervalMinutes ?? 15}" required></div>
-                <div class="field"><label class="check"><input type="checkbox" name="enabled" value="1"{(j?.Enabled == true ? " checked" : "")}> Enabled</label></div>
+                <div class="field"><span class="lbl" id="d-{n}">Destination</span>
+                <div class="seg" role="radiogroup" aria-labelledby="d-{n}"><label><input type="radio" name="dest" value="ftps"{Chk(dest == "ftps")}> FTPS server</label><label><input type="radio" name="dest" value="local"{Chk(dest == "local")}> Server folder</label></div></div>
+                <div data-dest="ftps">
+                <div class="field"><label for="h-{n}">Host</label><input id="h-{n}" name="ftpHost" type="text" value="{H(d?.Host ?? f?.Host)}" placeholder="nas.local or 192.168.1.20" autocomplete="off" spellcheck="false"></div>
+                <div class="field"><label for="o-{n}">Port</label><input id="o-{n}" name="ftpPort" type="number" min="1" max="65535" value="{H(d?.Port ?? (f?.Port ?? 21).ToString())}"><small>21 for Explicit (FTPES), 990 for Implicit</small></div>
+                <div class="field"><span class="lbl" id="t-{n}">TLS mode</span>
+                <div class="seg" role="radiogroup" aria-labelledby="t-{n}"><label><input type="radio" name="ftpTls" value="explicit"{Chk(!impl)}> Explicit (FTPES)</label><label><input type="radio" name="ftpTls" value="implicit"{Chk(impl)}> Implicit</label></div></div>
+                <div class="field"><label for="u-{n}">Username</label><input id="u-{n}" name="ftpUser" type="text" value="{H(d?.User ?? f?.User)}" placeholder="syzygy" autocomplete="off" spellcheck="false"></div>
+                <div class="field"><label for="w-{n}">Password</label><input id="w-{n}" name="ftpPassword" type="password" autocomplete="new-password" placeholder="{(j?.HasPassword == true ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022 (saved)" : "")}">{(j?.HasPassword == true ? "<small>Leave blank to keep the saved password.</small>" : "")}</div>
+                <div class="field"><label for="r-{n}">Remote folder</label><input id="r-{n}" name="ftpFolder" type="text" value="{H(d?.Folder ?? f?.Folder)}" placeholder="/Backups/OneDrive" autocomplete="off" spellcheck="false"><small>Created if missing. Must be empty the first time. Everything in it is managed by Syzygy.</small>{pinned}</div>
+                {(string.IsNullOrEmpty(d?.Pending) ? "" : $"""<input type="hidden" name="pendingPassword" value="{H(d.Pending)}">""")}
+                {probe}
+                </div>
+                <div data-dest="local">
+                <div class="field"><label for="p-{n}">Target path</label><input id="p-{n}" name="targetPath" type="text" value="{H(d?.TargetPath ?? (j?.IsFtps == true ? "" : j?.TargetPath))}" placeholder="{H(cfg.MirrorRoot)}/work"><small>Must be under {H(cfg.MirrorRoot)}</small></div>
+                </div>
+                <div class="field"><label for="i-{n}">Interval (minutes)</label><input id="i-{n}" name="intervalMinutes" type="number" min="1" step="1" value="{H(d?.Interval ?? (j?.IntervalMinutes ?? 15).ToString())}" required></div>
+                <div class="field"><label class="check"><input type="checkbox" name="enabled" value="1"{Chk(d?.Enabled ?? j?.Enabled == true)}> Enabled</label></div>
                 <div class="field"><span class="sub">Last run: {Ts(j?.LastRunUtc)}. Status: {H(j?.LastStatus ?? "none")}{(j?.Due == true ? ". Run requested." : "")}</span></div>
                 <div class="foot"><button type="submit" class="primary">Save</button>
+                <button type="submit" data-dest="ftps" formaction="/mirror/test" formnovalidate>Test connection</button>
                 {(j is null ? "" : """<button type="submit" formaction="/mirror/run" formnovalidate>Run now</button>""")}</div>
                 </fieldset></form>
                 """);

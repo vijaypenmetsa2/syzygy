@@ -166,8 +166,8 @@ ui.MapPost("/login", async (HttpContext c) =>
 
 ui.MapPost("/logout", async (HttpContext c) => { await c.SignOutAsync(); return Results.Redirect("/login"); });
 
-IResult Home(HttpContext c, string? newCode = null, string? msg = null) =>
-    Html(Ui.Home(Csrf(c), cfg, oauth, accounts.List(), devices.List(), jobs.List(), newCode, msg));
+IResult Home(HttpContext c, string? newCode = null, string? msg = null, MirrorDraft? draft = null) =>
+    Html(Ui.Home(Csrf(c), cfg, oauth, accounts.List(), devices.List(), jobs.List(), newCode, msg, draft));
 
 admin.MapGet("/", (HttpContext c) => Home(c));
 
@@ -187,21 +187,70 @@ admin.MapPost("/devices/revoke", (HttpContext c) =>
     return Results.Redirect("/");
 });
 
-admin.MapPost("/mirror/save", (HttpContext c) =>
+// Reads the mirror form; null spec + message when something is invalid. The password is never copied into the draft.
+(MirrorDraft Draft, MirrorSpec? Spec, string? Error) ReadMirrorForm(IFormCollection f, bool needInterval)
 {
-    var f = c.Request.Form;
-    var id = (string?)f["accountId"] ?? "";
-    var path = ((string?)f["targetPath"] ?? "").Trim();
-    var enabled = f["enabled"] == "1";
-    if (accounts.Get(id) is null) return Results.NotFound();
-    if (!int.TryParse(f["intervalMinutes"], out var minutes) || minutes < 1)
-        return Home(c, msg: "Interval must be a whole number of minutes, 1 or more.");
-    if (path.Length == 0 || !Path.IsPathRooted(path))
-        return Home(c, msg: "Target path must be an absolute path on the server.");
-    if (!cfg.IsUnderMirrorRoot(path))
-        return Home(c, msg: $"Target path must be under {cfg.MirrorRoot}.");
-    jobs.Save(id, path, minutes, enabled);
-    return Home(c, msg: "Mirror job saved.");
+    string V(string k) => ((string?)f[k] ?? "").Trim();
+    var typed = (string?)f["ftpPassword"];
+    var pw = string.IsNullOrEmpty(typed) ? jobs.UnprotectPending(V("accountId"), V("pendingPassword")) : typed;
+    var d = new MirrorDraft(V("accountId"), V("dest") == "local" ? "local" : "ftps", V("targetPath"), V("ftpHost"),
+        V("ftpPort").Length == 0 ? "21" : V("ftpPort"), V("ftpUser"), V("ftpFolder"), V("ftpTls") == "implicit", V("intervalMinutes"), f["enabled"] == "1", null, pw is null ? null : jobs.ProtectPending(V("accountId"), pw));
+    if (accounts.Get(d.AccountId) is null) return (d, null, "Unknown account.");
+    if (!int.TryParse(d.Interval, out var minutes) || minutes < 1)
+    {
+        if (needInterval) return (d, null, "Interval must be a whole number of minutes, 1 or more.");
+        minutes = 15;
+    }
+    if (d.Dest == "local")
+    {
+        if (d.TargetPath.Length == 0 || !Path.IsPathRooted(d.TargetPath)) return (d, null, "Target path must be an absolute path on the server.");
+        if (!cfg.IsUnderMirrorRoot(d.TargetPath)) return (d, null, $"Target path must be under {cfg.MirrorRoot}.");
+        return (d, new MirrorSpec(minutes, d.Enabled, "local", d.TargetPath, null, null), null);
+    }
+    if (d.Host.Length == 0 || d.Host.Length > 253 || d.Host.Any(ch => char.IsWhiteSpace(ch) || ch is '/' or '\\' or '@'))
+        return (d, null, "Enter the FTPS server's host name or IP address, for example nas.local.");
+    if (!int.TryParse(d.Port, out var port) || port is < 1 or > 65535) return (d, null, "Port must be a number from 1 to 65535.");
+    if (d.User.Length == 0 || d.User.Length > 128) return (d, null, "Enter the FTPS username.");
+    string folder;
+    try { folder = FtpsPaths.NormalizeFolder(d.Folder); }
+    catch (ArgumentException e) { return (d, null, e.Message); }
+    return (d, new MirrorSpec(minutes, d.Enabled, "ftps", "", new FtpsSettings(d.Host, port, d.User, folder, d.Implicit), pw), null);
+}
+
+IResult SaveMirror(HttpContext c, bool trust)
+{
+    var (d, spec, err) = ReadMirrorForm(c.Request.Form, needInterval: true);
+    if (spec is null) return Home(c, msg: err, draft: d);
+    string? fp = null;
+    if (trust)
+    {
+        fp = CertPolicy.Normalize(c.Request.Form["trustFp"]);
+        if (fp.Length != 64 || spec.Ftps is null) return Home(c, msg: "Nothing to trust. Run Test connection first.", draft: d);
+    }
+    if (spec.Ftps is not null && spec.NewPassword is null && jobs.Get(d.AccountId) is not { HasPassword: true } && !trust)
+        return Home(c, msg: "Enter the FTPS password.", draft: d);
+    jobs.Save(d.AccountId, spec.Minutes, spec.Enabled, spec.Kind, spec.TargetPath, spec.Ftps, spec.NewPassword, fp);
+    return Home(c, msg: trust ? (spec.NewPassword is null && jobs.Get(d.AccountId) is not { HasPassword: true } ? "Certificate trusted and saved. Enter the password and save." : "Certificate trusted and saved. You can test the connection again.") : "Mirror job saved.");
+}
+
+admin.MapPost("/mirror/save", (HttpContext c) => SaveMirror(c, trust: false));
+admin.MapPost("/mirror/trust", (HttpContext c) => SaveMirror(c, trust: true));
+
+admin.MapPost("/mirror/test", async (HttpContext c) =>
+{
+    var (d, spec, err) = ReadMirrorForm(c.Request.Form, needInterval: false);
+    if (spec?.Ftps is not { } ftps) return Home(c, msg: err ?? "Choose FTPS server as the destination to test it.", draft: d);
+    var saved = jobs.Get(d.AccountId);
+    // A pinned certificate only applies while host, port and TLS mode are unchanged.
+    var pin = saved?.Ftps is { } o && o.Host.Equals(ftps.Host, StringComparison.OrdinalIgnoreCase) && o.Port == ftps.Port && o.Implicit == ftps.Implicit ? o.CertSha256 : null;
+    var pw = spec.NewPassword ?? jobs.GetFtpPassword(d.AccountId);
+    if (pw is null) return Home(c, msg: "Enter the FTPS password to test the connection.", draft: d);
+    using var cts = CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted);
+    cts.CancelAfter(TimeSpan.FromSeconds(45));
+    FtpsProbeResult r;
+    try { r = await FtpsTarget.TestAsync(ftps with { CertSha256 = pin }, pw, cts.Token); }
+    catch (OperationCanceledException) when (!c.RequestAborted.IsCancellationRequested) { r = new(false, "Timed out connecting to the FTPS server.", null, false); }
+    return Home(c, draft: d with { Probe = r });
 });
 
 admin.MapPost("/mirror/run", (HttpContext c) =>

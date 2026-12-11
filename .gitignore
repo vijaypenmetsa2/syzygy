@@ -492,3 +492,7 @@ deploy/mirror/
 # screenshot / scratch output
 *.scratch.png
 scratch/
+
+# Inno Setup output
+installer/Output/
+installer/publish/

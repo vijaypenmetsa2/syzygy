@@ -78,8 +78,10 @@ The server is reached over [Tailscale](https://tailscale.com/), which encrypts t
 
 ### Client
 
-1. Run `powershell -File publish-client.ps1`. It installs `%LOCALAPPDATA%\Programs\Syzygy\Syzygy.Client.exe` (quit Syzygy from the tray before updating).
-2. Start it, open the tray icon, choose **Status / Settings...**, enter the server URL and a pairing code from the web UI, and pair. Plain `http://` is accepted silently only for localhost and Tailscale addresses (`*.ts.net`, `100.64.0.0/10`); anything else asks you to confirm, because the device token would travel unencrypted.
+1. Download **[SyzygySetup.exe](https://github.com/vijaypenmetsa2/syzygy/releases/latest/download/SyzygySetup.exe)** from the latest release and run it. No admin prompt: it installs per user to `%LOCALAPPDATA%\Programs\Syzygy` and starts Syzygy. Running a newer setup upgrades in place. Windows 10 1809 or later, x64.
+   - SmartScreen may warn because the installer is not code-signed: choose **More info**, then **Run anyway**.
+   - Building from source instead: run `powershell -File publish-client.ps1` (add `-Installer` to also compile the setup with Inno Setup 6). It installs the exe to the same folder; quit Syzygy from the tray before updating.
+2. The status window opens on first run. Enter the server URL and a pairing code from the web UI, and pair. Plain `http://` is accepted silently only for localhost and Tailscale addresses (`*.ts.net`, `100.64.0.0/10`); anything else asks you to confirm, because the device token would travel unencrypted.
 3. The **Syzygy** folder (`%USERPROFILE%\Syzygy`) appears in the Explorer sidebar, with one folder per account, e.g. `OneDrive - alex@contoso.com`.
 
 The client then starts at Windows sign-in (only registered when the exe is outside OneDrive; changeable in Status / Settings). Settings live in `%LOCALAPPDATA%\Syzygy\settings.json`; the poll interval is 5 s by default, 2.5 s minimum.
@@ -87,10 +89,9 @@ The client then starts at Windows sign-in (only registered when the exe is outsi
 <details>
 <summary>Uninstall the client</summary>
 
-1. In Status / Settings, uncheck **Start Syzygy when I sign in to Windows**.
-2. Quit Syzygy from the tray icon.
-3. Run `Syzygy.Client.exe --unregister`. This disconnects and unregisters the sync root; files in the sync folder stay.
-4. Delete `%LOCALAPPDATA%\Programs\Syzygy`.
+Uninstall **Syzygy** in Settings, Apps. This quits the app, removes the Explorer sync root and the start-at-login entry. Your files in `%USERPROFILE%\Syzygy` stay. Delete `%LOCALAPPDATA%\Syzygy` to forget the server pairing.
+
+If you built from source: quit Syzygy from the tray, run `Syzygy.Client.exe --unregister`, then delete `%LOCALAPPDATA%\Programs\Syzygy`.
 </details>
 
 ## Configuration

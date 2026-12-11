@@ -11,14 +11,14 @@ public sealed class Mirror(Db db)
     sealed record Entry(string Rel, string? Version, bool IsFolder);
 
     /// <summary>Local-folder convenience overload.</summary>
-    public async Task<string> RunAsync(string accountId, string target, ICloudDrive drive, CancellationToken ct, bool confirmed = false)
+    public async Task<string> RunAsync(string accountId, string target, ICloudDrive drive, CancellationToken ct, bool confirmed = false, ProgressReporter? progress = null)
     {
         await using var t = new LocalTarget(target);
-        return await RunAsync(accountId, t, drive, ct, confirmed);
+        return await RunAsync(accountId, t, drive, ct, confirmed, progress);
     }
 
     /// <summary>Returns a status line. <paramref name="confirmed"/> (Run now) allows a mass delete. Throws on failure; the cursor is then left untouched so the next run retries.</summary>
-    public async Task<string> RunAsync(string accountId, IMirrorTarget target, ICloudDrive drive, CancellationToken ct, bool confirmed = false)
+    public async Task<string> RunAsync(string accountId, IMirrorTarget target, ICloudDrive drive, CancellationToken ct, bool confirmed = false, ProgressReporter? progress = null)
     {
         await target.PrepareAsync(accountId, ct);
 
@@ -53,11 +53,19 @@ public sealed class Mirror(Db db)
             }
         }
 
-        Task Download(CloudItem u, string dest) => target.WriteFileAsync(dest,
-            async c => u.IsNativeDoc
-                ? new MemoryStream(Encoding.UTF8.GetBytes($"[InternetShortcut]\r\nURL={u.WebUrl}\r\n"))
-                : await drive.DownloadAsync(u.Id, 0, null, c),
-            u.Modified, ct);
+        async Task Download(CloudItem u, string dest)
+        {
+            await target.WriteFileAsync(dest,
+                async c =>
+                {
+                    progress?.BeginFile(u.Name);
+                    if (u.IsNativeDoc) return new MemoryStream(Encoding.UTF8.GetBytes($"[InternetShortcut]\r\nURL={u.WebUrl}\r\n"));
+                    var s = await drive.DownloadAsync(u.Id, 0, null, c);
+                    return progress is null ? s : new CountingStream(s, progress.AddBytes);
+                },
+                u.Modified, ct);
+            progress?.FileDone();
+        }
 
         var deletedIds = cs.DeletedIds.ToHashSet();
         var upserted = cs.Upserts.Select(u => u.Id).ToHashSet();
@@ -67,6 +75,21 @@ public sealed class Mirror(Db db)
         foreach (var k in gone.ToList()) if (items[k].IsFolder) gone.UnionWith(Descendants(items[k].Rel));
         if (!confirmed && items.Count >= 100 && gone.Count * 2 > items.Count)
             return $"Refused: would delete {gone.Count} of {items.Count} items \u2014 click Run now to confirm";
+
+        if (progress is not null)
+        {
+            // Estimate of what the loop below will transfer (it also re-copies files missing from the target, which this cannot know yet).
+            long nFiles = 0, nBytes = 0;
+            foreach (var u in cs.Upserts)
+            {
+                if (u.IsFolder || u.Id == rootId) continue;
+                if (!(u.ParentId is null || u.ParentId == rootId || items.ContainsKey(u.ParentId) || upserted.Contains(u.ParentId))) continue;
+                if (items.TryGetValue(u.Id, out var o) && u.Version is not null && u.Version == o.Version) continue;
+                nFiles++;
+                if (!u.IsNativeDoc) nBytes += u.Size;
+            }
+            progress.Plan(target.CopyVerb == "uploaded" ? "Uploading" : "Copying", nFiles, nBytes, gone.Count);
+        }
 
         try
         {
@@ -124,6 +147,7 @@ public sealed class Mirror(Db db)
                 byPath[rel] = u.Id;
             }
 
+            if (gone.Count > 0) progress?.Phase("Deleting");
             foreach (var id in cs.DeletedIds)
             {
                 if (!items.TryGetValue(id, out var e)) continue;
@@ -148,6 +172,7 @@ public sealed class Mirror(Db db)
         }
         finally { try { await target.CleanupAsync(); } catch { } }
 
+        progress?.Phase("Finishing");
         db.Transaction(Persist(accountId, items, cs.Cursor));
         var size = bytes >= 1_000_000_000 ? $"{bytes / 1e9:0.0} GB" : $"{bytes / 1e6:0.0} MB";
         return $"OK \u2014 {downloaded} {target.CopyVerb}, {deleted} deleted, {size}";

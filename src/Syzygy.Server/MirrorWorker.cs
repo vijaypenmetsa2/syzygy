@@ -4,7 +4,7 @@ using Syzygy.Core;
 
 namespace Syzygy.Server;
 
-public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accounts, TokenService tokens, Config cfg, ILogger<MirrorWorker> log) : BackgroundService
+public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, MirrorProgress progress, Accounts accounts, TokenService tokens, Config cfg, ILogger<MirrorWorker> log) : BackgroundService
 {
     readonly SemaphoreSlim _slots = new(2);
     readonly ConcurrentDictionary<string, byte> _busy = new(); // one job per account at a time
@@ -67,11 +67,11 @@ public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accoun
                 var acc = accounts.Get(job.AccountId) ?? throw new InvalidOperationException("Account no longer exists");
                 await using IMirrorTarget target = job.IsFtps ? NewFtps(job) : NewLocal(job);
                 var drive = CloudDriveFactory.Create(acc.Kind, new TokenSource(tokens, acc.Id), _http);
-                status = await mirror.RunAsync(acc.Id, target, drive, ct, confirmed: job.Due);
+                status = await mirror.RunAsync(acc.Id, target, drive, ct, confirmed: job.Due, progress.Start(acc.Id));
             }
             finally { _slots.Release(); }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { _busy.TryRemove(job.AccountId, out _); return; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { progress.End(job.AccountId); _busy.TryRemove(job.AccountId, out _); return; }
         catch (ReauthRequiredException) { status = "Failed: account needs re-authentication"; }
         catch (Exception e)
         {
@@ -80,6 +80,7 @@ public sealed class MirrorWorker(MirrorJobs jobs, Mirror mirror, Accounts accoun
             status = "Failed: " + (m.Length > 200 ? m[..200] : m);
         }
         jobs.Finish(job.AccountId, status);
+        progress.End(job.AccountId);
         _busy.TryRemove(job.AccountId, out _);
     }
 }

@@ -25,6 +25,16 @@ public static class Ui
         if(t.name==='dest')syncDest(f);
         if(t.name==='ftpTls'){var p=f.querySelector('[name=ftpPort]');if(p&&(p.value==='21'||p.value==='990'))p.value=t.value==='implicit'?'990':'21';}});
         document.querySelectorAll('form').forEach(syncDest);
+        (function(){var els=document.querySelectorAll('[data-prog]');if(!els.length)return;
+        function set(el,k,v){var n=el.querySelector('[data-f='+k+']');if(n)n.textContent=v;}
+        function upd(list){var m={},gone=false;list.forEach(function(p){m[p.accountId]=p;});
+        els.forEach(function(el){var p=m[el.getAttribute('data-prog')];if(!p){gone=true;return;}
+        var b=el.querySelector('progress');if(p.max>0){b.max=p.max;b.value=p.value;}else{b.removeAttribute('value');b.removeAttribute('max');}
+        b.setAttribute('aria-valuetext',p.text);set(el,'phase',p.phase);set(el,'counts',p.counts);set(el,'current',p.current);set(el,'rate',p.rate);});
+        if(gone)location.reload();return !gone;}
+        function poll(){fetch('/mirror/progress',{credentials:'same-origin',cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json();})
+        .then(function(l){if(upd(l))setTimeout(poll,1000);},function(){setTimeout(poll,3000);});}
+        setTimeout(poll,1000);})();
         """;
 
     const string Css = """
@@ -98,8 +108,17 @@ public static class Ui
         .steps>li::before{content:counter(s);position:absolute;left:1rem;top:.9rem;width:1.65rem;height:1.65rem;border-radius:50%;background:var(--accfill);color:#fff;font-size:.85rem;font-weight:600;display:grid;place-items:center}
         .wait{display:flex;align-items:center;gap:.7rem;color:var(--fg2)}
         .spin{width:1.1rem;height:1.1rem;border-radius:50%;border:2px solid var(--elev);border-top-color:var(--acc);animation:sp 1s linear infinite}
+        progress.prog{appearance:none;-webkit-appearance:none;display:block;width:100%;height:6px;border:0;border-radius:3px;background:var(--elev);overflow:hidden}
+        progress.prog::-webkit-progress-bar{background:var(--elev)}
+        progress.prog::-webkit-progress-value{background:var(--acc);border-radius:3px;transition:width .3s}
+        progress.prog::-moz-progress-bar{background:var(--acc);border-radius:3px}
+        progress.prog:not([value]){background:linear-gradient(-45deg,rgba(10,132,255,.55) 25%,transparent 25% 50%,rgba(10,132,255,.55) 50% 75%,transparent 75%) 0 0/24px 24px,var(--elev);animation:stripe 1s linear infinite}
+        progress.prog:not([value])::-webkit-progress-bar{background:transparent}
+        @keyframes stripe{to{background-position:24px 0,0 0}}
+        .progtxt{display:flex;justify-content:space-between;gap:.75rem;flex-wrap:wrap;font-size:.875rem;color:var(--fg2)}
+        .progcur{font-size:.875rem;color:var(--fg2);overflow-wrap:anywhere}
         @keyframes sp{to{transform:rotate(360deg)}}
-        @media (prefers-reduced-motion:reduce){.spin{animation:none;border-top-color:var(--elev);border-right-color:var(--acc)}}
+        @media (prefers-reduced-motion:reduce){progress.prog:not([value]){animation:none}.spin{animation:none;border-top-color:var(--elev);border-right-color:var(--acc)}}
         @media (max-width:600px){button{min-height:2.75rem}.row .acts{width:100%;margin-left:0}.row .acts>*{flex:1}.row .acts button{width:100%}h1{font-size:1.75rem}}
         """;
 
@@ -164,13 +183,21 @@ public static class Ui
         return sb.Append("</div>").ToString();
     }
 
+    static string ProgressBlock(string accountId, ProgressSnapshot s)
+    {
+        var v = ProgressMath.View(accountId, s, DateTime.UtcNow);
+        var bar = v.Max > 0 ? $" value=\"{v.Value}\" max=\"{v.Max}\"" : "";
+        return $"""<div class="field" data-prog="{H(accountId)}" role="group" aria-label="Backup progress"><div class="progtxt"><span data-f="phase">{H(v.Phase)}</span><span data-f="rate">{H(v.Rate)}</span></div><progress class="prog" aria-label="Backup progress" aria-valuetext="{H(v.Text)}"{bar}></progress><div class="progtxt"><span data-f="counts">{H(v.Counts)}</span></div><div class="progcur" data-f="current">{H(v.Current)}</div></div>""";
+    }
+
     static string Row(string icon, string title, string sub, string pill, string acts) =>
         $"""<li class="row">{icon}<div class="main"><div class="title">{title}</div><div class="sub">{sub}</div></div>{pill}<div class="acts">{acts}</div></li>""";
 
     public static string Home(string csrf, Config cfg, OAuthClient oauth, List<Account> accounts, List<Device> devices,
-        List<MirrorJob> jobs, string? newCode, string? message, MirrorDraft? draft = null)
+        List<MirrorJob> jobs, string? newCode, string? message, MirrorDraft? draft = null, IReadOnlyDictionary<string, ProgressSnapshot>? running = null)
     {
         var sb = new StringBuilder();
+        running ??= new Dictionary<string, ProgressSnapshot>();
         sb.Append("<main><h1>Syzygy</h1>");
         if (message is not null) sb.Append($"<p class=\"msg\" role=\"status\">{H(message)}</p>");
 
@@ -235,6 +262,7 @@ public static class Ui
             var f = j?.Ftps;
             var impl = d?.Implicit ?? f?.Implicit ?? false;
             string Chk(bool b) => b ? " checked" : "";
+            var prog = running.TryGetValue(a.Id, out var ps) ? ProgressBlock(a.Id, ps) : "";
             var probe = d?.Probe is { } p ? ProbeHtml(p) : "";
             var pinned = f?.CertSha256 is { Length: > 0 } fp ? $"""<div class="sub">Trusted certificate (SHA-256): <span class="fp">{H(CertPolicy.Format(fp))}</span></div>""" : "";
             sb.Append($"""
@@ -242,6 +270,7 @@ public static class Ui
                 <fieldset><legend><div class="row">{Icon(a.Kind)}<div class="main"><div class="title">{KindName(a.Kind)}</div><div class="sub">{H(a.Email)}</div></div>{pill}</div></legend>
                 <div class="field"><span class="lbl" id="d-{n}">Destination</span>
                 <div class="seg" role="radiogroup" aria-labelledby="d-{n}"><label><input type="radio" name="dest" value="ftps"{Chk(dest == "ftps")}> FTPS server</label><label><input type="radio" name="dest" value="local"{Chk(dest == "local")}> Server folder</label></div></div>
+                {prog}
                 <div data-dest="ftps">
                 <div class="field"><label for="h-{n}">Host</label><input id="h-{n}" name="ftpHost" type="text" value="{H(d?.Host ?? f?.Host)}" placeholder="nas.local or 192.168.1.20" autocomplete="off" spellcheck="false"></div>
                 <div class="field"><label for="o-{n}">Port</label><input id="o-{n}" name="ftpPort" type="number" min="1" max="65535" value="{H(d?.Port ?? (f?.Port ?? 21).ToString())}"><small>21 for Explicit (FTPES), 990 for Implicit</small></div>
@@ -261,11 +290,13 @@ public static class Ui
                 <div class="field"><span class="sub">Last run: {Ts(j?.LastRunUtc)}. Status: {H(j?.LastStatus ?? "none")}{(j?.Due == true ? ". Run requested." : "")}</span></div>
                 <div class="foot"><button type="submit" class="primary">Save</button>
                 <button type="submit" data-dest="ftps" formaction="/mirror/test" formnovalidate>Test connection</button>
-                {(j is null ? "" : """<button type="submit" formaction="/mirror/run" formnovalidate>Run now</button>""")}</div>
+                {(j is null ? "" : prog != "" ? "<button type=\"button\" disabled>Running\u2026</button>" : """<button type="submit" formaction="/mirror/run" formnovalidate>Run now</button>""")}</div>
                 </fieldset></form>
                 """);
         }
         sb.Append("</section></main>");
-        return Layout("Home", sb.ToString(), $"""<form method="post" action="/logout">{csrf}<button type="submit">Sign out</button></form>""");
+        // Without JS the page reloads itself while a job runs; with JS, app.js polls instead.
+        return Layout("Home", sb.ToString(), $"""<form method="post" action="/logout">{csrf}<button type="submit">Sign out</button></form>""",
+            running.Count > 0 ? "<noscript><meta http-equiv=\"refresh\" content=\"5\"></noscript>" : "");
     }
 }

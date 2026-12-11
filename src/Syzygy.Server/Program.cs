@@ -28,7 +28,7 @@ builder.Services.AddSingleton(cfg).AddSingleton(db);
 builder.Services.AddDataProtection()
     .SetApplicationName("Syzygy")
     .PersistKeysToFileSystem(new DirectoryInfo(cfg.KeysDir ?? Path.Combine(cfg.DataDir, "keys")));
-builder.Services.AddSingleton<Accounts>().AddSingleton<Devices>().AddSingleton<MirrorJobs>();
+builder.Services.AddSingleton<Accounts>().AddSingleton<Devices>().AddSingleton<MirrorJobs>().AddSingleton<MirrorProgress>();
 builder.Services.AddSingleton(sp => new OAuthClient(cfg, new HttpClient()));
 builder.Services.AddSingleton<TokenService>().AddSingleton<DeviceFlows>().AddSingleton<Mirror>().AddHostedService<MirrorWorker>();
 builder.Services.AddSingleton(new FailureLimiter(5, TimeSpan.FromMinutes(10))); // keys are prefixed per use (login:/pair:) so they do not block each other
@@ -71,6 +71,7 @@ app.UseAuthorization();
 var accounts = app.Services.GetRequiredService<Accounts>();
 var devices = app.Services.GetRequiredService<Devices>();
 var jobs = app.Services.GetRequiredService<MirrorJobs>();
+var progress = app.Services.GetRequiredService<MirrorProgress>();
 var oauth = app.Services.GetRequiredService<OAuthClient>();
 var tokens = app.Services.GetRequiredService<TokenService>();
 var flows = app.Services.GetRequiredService<DeviceFlows>();
@@ -167,7 +168,7 @@ ui.MapPost("/login", async (HttpContext c) =>
 ui.MapPost("/logout", async (HttpContext c) => { await c.SignOutAsync(); return Results.Redirect("/login"); });
 
 IResult Home(HttpContext c, string? newCode = null, string? msg = null, MirrorDraft? draft = null) =>
-    Html(Ui.Home(Csrf(c), cfg, oauth, accounts.List(), devices.List(), jobs.List(), newCode, msg, draft));
+    Html(Ui.Home(Csrf(c), cfg, oauth, accounts.List(), devices.List(), jobs.List(), newCode, msg, draft, progress.Running()));
 
 admin.MapGet("/", (HttpContext c) => Home(c));
 
@@ -251,6 +252,13 @@ admin.MapPost("/mirror/test", async (HttpContext c) =>
     try { r = await FtpsTarget.TestAsync(ftps with { CertSha256 = pin }, pw, cts.Token); }
     catch (OperationCanceledException) when (!c.RequestAborted.IsCancellationRequested) { r = new(false, "Timed out connecting to the FTPS server.", null, false); }
     return Home(c, draft: d with { Probe = r });
+});
+
+admin.MapGet("/mirror/progress", (HttpContext c) =>
+{
+    c.Response.Headers.CacheControl = "no-store";
+    var now = DateTime.UtcNow;
+    return Results.Json(progress.Running().Select(kv => ProgressMath.View(kv.Key, kv.Value, now)));
 });
 
 admin.MapPost("/mirror/run", (HttpContext c) =>

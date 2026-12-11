@@ -162,6 +162,20 @@ public class MirrorTargetTests : IDisposable
     }
 
     [Fact]
+    public async Task Progress_ReportsTotalsAndDone()
+    {
+        Tree();
+        var r = new ProgressReporter(_ => { });
+        await _mirror.RunAsync("acc", _t, _drive, default, false, r);
+        var s = r.Snapshot();
+        Assert.Equal("Finishing", s.Phase);
+        Assert.Equal(3, s.FilesTotal);
+        Assert.Equal(3, s.FilesDone);
+        Assert.Equal(6, s.BytesTotal);  // declared sizes of the two real files (the doc shortcut counts as 0)
+        Assert.Equal(8, s.BytesDone);   // actual streamed bytes: "hello" + "abc" (the fake's declared sizes are wrong on purpose)
+    }
+
+    [Fact]
     public async Task FolderRename_MovesWithoutReupload()
     {
         Tree(); await Run();

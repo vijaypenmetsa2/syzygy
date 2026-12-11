@@ -40,6 +40,12 @@ public interface ICloudDrive
     /// <summary>Null cursor = full listing (FullResync = true). Upserts are ordered parents-before-children.</summary>
     Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct);
 
+    /// <summary>A cursor meaning "changes from now on", obtained without listing anything.</summary>
+    Task<string> GetLatestCursorAsync(CancellationToken ct);
+
+    /// <summary>Direct children of a folder (all pages), including folders.</summary>
+    Task<IReadOnlyList<CloudItem>> ListChildrenAsync(string folderId, CancellationToken ct);
+
     /// <summary>Streams the file bytes from <paramref name="offset"/>; null length = to end.</summary>
     Task<Stream> DownloadAsync(string id, long offset, long? length, CancellationToken ct);
 

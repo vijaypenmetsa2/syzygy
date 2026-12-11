@@ -1,4 +1,7 @@
+using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Threading.Channels;
+using Syzygy.Core;
 
 namespace Syzygy.Client;
 
@@ -69,6 +72,48 @@ public static class Pure
         var end = Math.Min(fileSize, (offset + length + ChunkAlign - 1) / ChunkAlign * ChunkAlign);
         for (var pos = start; pos < end; pos += MaxChunk)
             yield return (pos, Math.Min(MaxChunk, end - pos));
+    }
+
+    /// <summary>
+    /// Breadth-first folder walk with up to <paramref name="concurrency"/> listings in flight. <paramref name="onListed"/> runs
+    /// serialized, and a child folder is only listed after its parent's onListed returned (so parents exist before children).
+    /// </summary>
+    public static async Task WalkTreeAsync(string rootId, Func<string, CancellationToken, Task<IReadOnlyList<CloudItem>>> list,
+        Action<string, IReadOnlyList<CloudItem>> onListed, int concurrency, CancellationToken ct)
+    {
+        var queue = Channel.CreateUnbounded<string>();
+        queue.Writer.TryWrite(rootId);
+        var pending = 1; // folders queued or being listed
+        ExceptionDispatchInfo? error = null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        async Task Worker()
+        {
+            try
+            {
+                await foreach (var id in queue.Reader.ReadAllAsync(cts.Token))
+                {
+                    var kids = await list(id, cts.Token);
+                    lock (queue) onListed(id, kids);
+                    foreach (var k in kids.Where(k => k.IsFolder))
+                    {
+                        Interlocked.Increment(ref pending);
+                        queue.Writer.TryWrite(k.Id);
+                    }
+                    if (Interlocked.Decrement(ref pending) == 0) queue.Writer.Complete();
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Interlocked.CompareExchange(ref error, ExceptionDispatchInfo.Capture(ex), null);
+                cts.Cancel();
+            }
+        }
+
+        await Task.WhenAll(Enumerable.Range(0, concurrency).Select(_ => Task.Run(Worker)));
+        error?.Throw();
+        ct.ThrowIfCancellationRequested();
     }
 
     /// <summary>What must happen locally to bring an existing item (or none) in line with the cloud's current row.</summary>

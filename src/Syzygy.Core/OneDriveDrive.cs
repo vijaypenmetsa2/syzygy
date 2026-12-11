@@ -39,21 +39,51 @@ public sealed class OneDriveDrive(IAccessTokenSource tokens, HttpClient http) : 
 
     async Task<ChangeSet> DeltaAsync(string url, bool full, CancellationToken ct)
     {
-        var upserts = new List<CloudItem>();
-        var deleted = new List<string>();
+        var upserts = new Dictionary<string, CloudItem>();
+        var deleted = new HashSet<string>();
         string? next = url, delta = null;
         while (next != null)
         {
             var page = await api.GetJsonAsync(next, ct);
             foreach (var e in page.GetProperty("value").EnumerateArray())
             {
-                if (e.TryGetProperty("deleted", out _)) deleted.Add(e.GetProperty("id").GetString()!);
-                else if (!e.TryGetProperty("root", out _)) upserts.Add(Parse(e));
+                // The last appearance of an id wins, whether upsert or delete.
+                if (e.TryGetProperty("deleted", out _))
+                {
+                    var id = e.GetProperty("id").GetString()!;
+                    upserts.Remove(id);
+                    deleted.Add(id);
+                }
+                else if (!e.TryGetProperty("root", out _))
+                {
+                    var item = Parse(e);
+                    deleted.Remove(item.Id);
+                    upserts[item.Id] = item;
+                }
             }
             next = DriveUtil.Str(page, "@odata.nextLink");
             delta = DriveUtil.Str(page, "@odata.deltaLink") ?? delta;
         }
-        return new(DriveUtil.ParentsFirst(upserts), deleted, delta ?? throw new InvalidDataException("Graph delta returned no deltaLink"), full);
+        return new(DriveUtil.ParentsFirst([.. upserts.Values]), [.. deleted], delta ?? throw new InvalidDataException("Graph delta returned no deltaLink"), full);
+    }
+
+    public async Task<string> GetLatestCursorAsync(CancellationToken ct)
+    {
+        var page = await api.GetJsonAsync($"{Base}/root/delta?token=latest", ct);
+        return DriveUtil.Str(page, "@odata.deltaLink") ?? throw new InvalidDataException("Graph delta?token=latest returned no deltaLink");
+    }
+
+    public async Task<IReadOnlyList<CloudItem>> ListChildrenAsync(string folderId, CancellationToken ct)
+    {
+        var items = new List<CloudItem>();
+        string? next = $"{Base}/items/{Esc(folderId)}/children?$top=999";
+        while (next != null)
+        {
+            var page = await api.GetJsonAsync(next, ct);
+            items.AddRange(page.GetProperty("value").EnumerateArray().Select(Parse));
+            next = DriveUtil.Str(page, "@odata.nextLink");
+        }
+        return items;
     }
 
     public async Task<Stream> DownloadAsync(string id, long offset, long? length, CancellationToken ct)

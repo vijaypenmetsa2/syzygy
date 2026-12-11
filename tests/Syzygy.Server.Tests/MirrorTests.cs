@@ -39,6 +39,9 @@ public class MirrorTests : IDisposable
             var cs = new ChangeSet([.. Items.Values], [.. Deleted], "c" + Guid.NewGuid().ToString("N"), Full);
             return Task.FromResult(cs);
         }
+        public Task<string> GetLatestCursorAsync(CancellationToken ct) => Task.FromResult("latest");
+        public Task<IReadOnlyList<CloudItem>> ListChildrenAsync(string folderId, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<CloudItem>>([.. Items.Values.Where(i => i.ParentId == folderId)]);
         public Task<Stream> DownloadAsync(string id, long offset, long? length, CancellationToken ct)
         {
             if (FailDownloads) throw new IOException("boom");

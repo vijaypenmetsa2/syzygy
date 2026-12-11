@@ -199,4 +199,100 @@ public class DriveTests
 
         Assert.Contains("p%211:/my file.txt:/content?@microsoft.graph.conflictBehavior=fail", handler.Requests[0]);
     }
+
+    [Fact]
+    public async Task OneDrive_latest_cursor_and_children_paging()
+    {
+        var (drive, handler, _) = OneDrive(r => r.RequestUri!.ToString() switch
+        {
+            var u when u.Contains("token=latest") => Json("""{"value":[],"@odata.deltaLink":"https://graph/latest"}"""),
+            var u when u.Contains("page2") => Json("""{"value":[{"id":"b","name":"b","size":1,"cTag":"cb","parentReference":{"id":"d!1"},"file":{}}]}"""),
+            _ => Json("""{"value":[{"id":"a","name":"a","folder":{},"eTag":"ea","parentReference":{"id":"d!1"}}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/page2"}"""),
+        });
+
+        Assert.Equal("https://graph/latest", await drive.GetLatestCursorAsync(default));
+        var kids = await drive.ListChildrenAsync("d!1", default);
+
+        Assert.Equal(["a", "b"], kids.Select(k => k.Id));
+        Assert.True(kids[0].IsFolder);
+        Assert.Contains("/items/d%211/children?$top=999", handler.Requests[1]);
+    }
+
+    [Fact]
+    public async Task Google_latest_cursor_and_children_query_is_escaped_and_paged()
+    {
+        var (drive, handler, _) = Google(r => r.RequestUri!.AbsolutePath.EndsWith("startPageToken")
+            ? Json("""{"startPageToken":"s9"}""")
+            : r.RequestUri.Query.Contains("pageToken=p2")
+                ? Json("""{"files":[{"id":"b","name":"b","mimeType":"text/plain","parents":["f'1"]}]}""")
+                : Json("""{"files":[{"id":"a","name":"a","mimeType":"application/vnd.google-apps.folder","parents":["f'1"]}],"nextPageToken":"p2"}"""));
+
+        Assert.Equal("s9", await drive.GetLatestCursorAsync(default));
+        var kids = await drive.ListChildrenAsync("f'1", default);
+
+        Assert.Equal(["a", "b"], kids.Select(k => k.Id));
+        Assert.Contains("q='f\\'1' in parents and trashed=false", Uri.UnescapeDataString(handler.Requests[1]));
+    }
+
+    [Fact]
+    public async Task OneDrive_delta_duplicate_ids_across_pages_appear_once_parents_first()
+    {
+        var (drive, _, _) = OneDrive(r => r.RequestUri!.ToString().EndsWith("/root/delta")
+            ? Json("""
+                {"value":[
+                  {"id":"d","name":"d","folder":{},"eTag":"1","parentReference":{"id":"root"}},
+                  {"id":"f","name":"f","size":1,"cTag":"1","parentReference":{"id":"d"},"file":{}},
+                  {"id":"x","name":"x","size":1,"cTag":"1","parentReference":{"id":"d"},"file":{}},
+                  {"id":"y","deleted":{}}],
+                 "@odata.nextLink":"https://graph.microsoft.com/v1.0/p2"}
+                """)
+            : Json("""
+                {"value":[
+                  {"id":"d","name":"d","folder":{},"eTag":"2","parentReference":{"id":"root"}},
+                  {"id":"f","name":"f","size":2,"cTag":"2","parentReference":{"id":"d"},"file":{}},
+                  {"id":"x","deleted":{}},
+                  {"id":"y","name":"y","size":1,"cTag":"1","parentReference":{"id":"d"},"file":{}}],
+                 "@odata.deltaLink":"dl"}
+                """));
+
+        var cs = await drive.GetChangesAsync(null, default);
+
+        Assert.Equal(["d", "f", "y"], cs.Upserts.Select(i => i.Id));
+        Assert.Equal("2", cs.Upserts[0].Version);
+        Assert.Equal("2", cs.Upserts[1].Version);
+        Assert.Equal(["x"], cs.DeletedIds);
+    }
+
+    [Fact]
+    public void ParentsFirst_survives_duplicates_and_cycles()
+    {
+        CloudItem I(string id, string? p) => new(id, p, id, true, 0, default, default, "v");
+        var list = new List<CloudItem> { I("c", "b"), I("b", "a"), I("a", null), I("b", "a"), I("a", null), I("c", "b"), I("p", "q"), I("q", "p") };
+
+        var result = DriveUtil.ParentsFirst(list).Select(i => i.Id).ToList();
+
+        Assert.Equal(["a", "b", "c"], result);
+    }
+
+    [Fact]
+    public async Task Stalled_request_times_out_and_is_retried()
+    {
+        int calls = 0;
+        var handler = new StallingHandler(() => calls++ == 0);
+        var api = new ApiClient(new HttpClient(handler, false) { Timeout = Timeout.InfiniteTimeSpan }, new FakeTokens()) { HeaderTimeout = TimeSpan.FromMilliseconds(100) };
+
+        using var resp = await api.SendAsync(() => new HttpRequestMessage(HttpMethod.Get, "http://x/"), default);
+
+        Assert.Equal(2, calls);
+        Assert.True(resp.IsSuccessStatusCode);
+    }
+
+    sealed class StallingHandler(Func<bool> stall) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (stall()) await Task.Delay(Timeout.Infinite, ct);
+            return new(HttpStatusCode.OK);
+        }
+    }
 }

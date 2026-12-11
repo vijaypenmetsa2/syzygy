@@ -38,8 +38,8 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
 
     public async Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct)
     {
-        var upserts = new List<CloudItem>();
-        var deleted = new List<string>();
+        var upserts = new Dictionary<string, CloudItem>();
+        var deleted = new HashSet<string>();
         string newCursor;
         if (cursor is null)
         {
@@ -50,7 +50,7 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
             {
                 var res = await api.GetJsonAsync($"{Base}/files?q={Esc("trashed=false")}&pageSize=1000&fields={Esc($"nextPageToken,files({Fields})")}"
                     + (page is null ? "" : $"&pageToken={Esc(page)}"), ct);
-                upserts.AddRange(res.GetProperty("files").EnumerateArray().Select(Parse));
+                foreach (var f in res.GetProperty("files").EnumerateArray().Select(Parse)) upserts[f.Id] = f;
                 page = DriveUtil.Str(res, "nextPageToken");
             } while (page != null);
         }
@@ -70,16 +70,41 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
                     if (c.TryGetProperty("removed", out var rm) && rm.GetBoolean()
                         || !c.TryGetProperty("file", out var f)
                         || f.TryGetProperty("trashed", out var t) && t.GetBoolean())
+                    {
+                        upserts.Remove(id);
                         deleted.Add(id);
-                    else upserts.Add(Parse(f));
+                    }
+                    else
+                    {
+                        var item = Parse(f);
+                        deleted.Remove(id);
+                        upserts[id] = item;
+                    }
                 }
                 newCursor = DriveUtil.Str(res, "newStartPageToken") ?? newCursor;
                 page = DriveUtil.Str(res, "nextPageToken");
             }
         }
         // "Shared with me" files have no parent in My Drive; they are not part of the tree.
-        upserts.RemoveAll(i => i.ParentId is null);
-        return new(DriveUtil.ParentsFirst(upserts), deleted, newCursor, cursor is null);
+        var list = upserts.Values.Where(i => i.ParentId is not null).ToList();
+        return new(DriveUtil.ParentsFirst(list), [.. deleted], newCursor, cursor is null);
+    }
+
+    public async Task<string> GetLatestCursorAsync(CancellationToken ct) =>
+        DriveUtil.Str(await api.GetJsonAsync($"{Base}/changes/startPageToken", ct), "startPageToken")!;
+
+    public async Task<IReadOnlyList<CloudItem>> ListChildrenAsync(string folderId, CancellationToken ct)
+    {
+        var items = new List<CloudItem>();
+        string? page = null;
+        do
+        {
+            var res = await api.GetJsonAsync($"{Base}/files?q={Esc($"'{folderId.Replace("\\", "\\\\").Replace("'", "\\'")}' in parents and trashed=false")}&pageSize=1000"
+                + $"&fields={Esc($"nextPageToken,files({Fields})")}" + (page is null ? "" : $"&pageToken={Esc(page)}"), ct);
+            items.AddRange(res.GetProperty("files").EnumerateArray().Select(Parse));
+            page = DriveUtil.Str(res, "nextPageToken");
+        } while (page != null);
+        return items;
     }
 
     public async Task<Stream> DownloadAsync(string id, long offset, long? length, CancellationToken ct)

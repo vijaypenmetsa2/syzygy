@@ -113,15 +113,17 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
 
     async Task PollOnceAsync(CancellationToken ct)
     {
+        await EnsureRootAsync(ct);
+        var cursor = engine.Db.GetCursor(Info.Id);
+        // The first listing can take long on big drives; individual requests have their own timeouts.
+        if (cursor is null) cursor = await FirstSyncAsync(ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        await EnsureRootAsync(timeout.Token);
-        var cursor = engine.Db.GetCursor(Info.Id);
         var cs = await Drive.GetChangesAsync(cursor, timeout.Token);
         if (cs.FullResync || cs.Upserts.Count > 0 || cs.DeletedIds.Count > 0 || _retry.Count > 0 || cs.Cursor != cursor)
         {
             Status = cs.FullResync ? "Syncing (full listing)" : "Syncing";
-            try { Apply(cs); }
+            try { Apply(cs, cs.Cursor); }
             catch { Reload(); throw; } // memory may be ahead of the db: rebuild from the committed state
         }
     }
@@ -157,7 +159,38 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         public int Depth => Row.RelPath.Count(c => c == '\\');
     }
 
-    void Apply(ChangeSet cs)
+    /// <summary>
+    /// First sync: take a "from now" cursor, then walk the tree top-down creating each folder's placeholders as soon as it is listed.
+    /// The cursor is saved only when the walk completes; changes made during the walk arrive via the normal delta.
+    /// </summary>
+    async Task<string> FirstSyncAsync(CancellationToken ct)
+    {
+        var cursor0 = await Drive.GetLatestCursorAsync(ct);
+        var rootId = Root!.CloudId;
+        var seen = new HashSet<string> { rootId };
+        var found = 0;
+        Status = "Listing files… 0 found";
+        await Pure.WalkTreeAsync(rootId, Drive.ListChildrenAsync, (folderId, kids) =>
+        {
+            var items = kids.Select(k => k with { ParentId = folderId }).ToList();
+            try { Apply(new ChangeSet(items, [], "", false), null); }
+            catch { Reload(); throw; }
+            foreach (var k in items) seen.Add(k.Id);
+            var before = found;
+            found += items.Count;
+            Status = $"Listing files… {found:N0} found";
+            if (found / 5000 != before / 5000) Log.Activity($"{Label}: listing… {found:N0} items");
+        }, 4, ct);
+
+        // Anything we knew about that the walk did not see is gone from the cloud (unsynced local edits survive in Apply).
+        var gone = _items.Values.Where(r => r.ParentId is not null && !seen.Contains(r.CloudId)).Select(r => r.CloudId).ToList();
+        try { Apply(new ChangeSet([], gone, cursor0, false), cursor0); }
+        catch { Reload(); throw; }
+        Log.Activity($"{Label}: listing complete, {found:N0} items");
+        return cursor0;
+    }
+
+    void Apply(ChangeSet cs, string? cursorToSave)
     {
         var dirty = new Dictionary<string, ItemRow>();
         var removed = new HashSet<string>();
@@ -217,7 +250,7 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         }
         Flush();
 
-        engine.Db.Commit(Info.Id, dirty.Values, removed, cs.Cursor);
+        engine.Db.Commit(Info.Id, dirty.Values, removed, cursorToSave);
         if (created + updated + moved + deleted > 0)
             Log.Activity($"{Label}: {created} new, {updated} updated, {moved} moved, {deleted} removed");
     }

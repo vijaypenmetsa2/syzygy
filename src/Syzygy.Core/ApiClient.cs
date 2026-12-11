@@ -10,6 +10,9 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
 {
     const int MaxAttempts = 5;
 
+    // Applies until response headers arrive; body streaming (downloads) is never timed.
+    internal TimeSpan HeaderTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
     // build() runs once per attempt so request bodies can be re-created.
     public async Task<HttpResponseMessage> SendAsync(Func<HttpRequestMessage> build, CancellationToken ct, bool auth = true)
     {
@@ -23,10 +26,16 @@ internal sealed class ApiClient(HttpClient http, IAccessTokenSource tokens)
                 force = false;
             }
             HttpResponseMessage resp;
-            try { resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct); }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested && attempt < MaxAttempts)
+            try
             {
-                // Network blip or HttpClient timeout: back off and retry.
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attemptCts.CancelAfter(HeaderTimeout);
+                resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token);
+                attemptCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested && attempt < MaxAttempts)
+            {
+                // Network blip or header timeout (our own cancel, not the caller's): back off and retry.
                 await Task.Delay(TimeSpan.FromMilliseconds(500 * Math.Pow(2, attempt - 1)), ct);
                 continue;
             }
@@ -107,10 +116,14 @@ internal static class DriveUtil
     // Items whose parent is not in the batch come first, then breadth-first down the tree.
     public static List<CloudItem> ParentsFirst(List<CloudItem> items)
     {
-        var ids = items.Select(i => i.Id).ToHashSet();
-        var byParent = items.Where(i => i.ParentId != null && ids.Contains(i.ParentId)).ToLookup(i => i.ParentId!);
-        var result = items.Where(i => i.ParentId == null || !ids.Contains(i.ParentId)).ToList();
-        for (int i = 0; i < result.Count; i++) result.AddRange(byParent[result[i].Id]);
+        // Delta can repeat an id across pages; the last occurrence is the latest state.
+        var byId = new Dictionary<string, CloudItem>();
+        foreach (var i in items) byId[i.Id] = i;
+        var byParent = byId.Values.Where(i => i.ParentId != null && byId.ContainsKey(i.ParentId)).ToLookup(i => i.ParentId!);
+        var result = byId.Values.Where(i => i.ParentId == null || !byId.ContainsKey(i.ParentId)).ToList();
+        var seen = result.Select(i => i.Id).ToHashSet();
+        for (int i = 0; i < result.Count; i++)
+            foreach (var c in byParent[result[i].Id]) if (seen.Add(c.Id)) result.Add(c);
         return result;
     }
 }

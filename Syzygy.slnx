@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Syzygy.Client/Syzygy.Client.csproj" />
+    <Project Path="src/Syzygy.Core/Syzygy.Core.csproj" />
+    <Project Path="src/Syzygy.Server/Syzygy.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Syzygy.Core.Tests/Syzygy.Core.Tests.csproj" />
+  </Folder>
+</Solution>

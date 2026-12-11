@@ -153,6 +153,13 @@ public sealed class FtpsTarget : IMirrorTarget
         cfg.ReadTimeout = 60_000;
         cfg.DataConnectionConnectTimeout = 15_000;
         cfg.DataConnectionReadTimeout = 120_000;
+        // FluentFTP's path "injection" heuristics reject ordinary file names (';' in a book title, '%', '..' inside a name,
+        // non-Latin text). FtpsPaths.Combine already guarantees no control chars/newlines, no "." / ".." segments and no
+        // escape from the root, so only the checks that guard real FTP command injection stay on.
+        cfg.SanitizeControlChars = false; // its "unix commands" rule rejects ';'; Combine rejects every control char itself
+        cfg.SanitizeUrlEncoding = false;
+        cfg.SanitizeUnicodeSpoofing = false;
+        cfg.SanitizeTraversal = false;
         c.ValidateCertificate += (_, e) => e.Accept = gate.Check(e.Certificate, e.PolicyErrors == SslPolicyErrors.None);
         return c;
     }

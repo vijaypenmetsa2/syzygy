@@ -26,6 +26,9 @@ public class FtpsPathTests
     [InlineData("/B", "a/b.txt", "/B/a/b.txt")]
     [InlineData("/", "a.txt", "/a.txt")]
     [InlineData("/B", "", "/B")]
+    // Ordinary names FluentFTP's heuristics used to reject (seen live: a book title with ';').
+    [InlineData("/B", "Engineering Mechanics; Dynamics -- Pearson, Inc_ --.pdf", "/B/Engineering Mechanics; Dynamics -- Pearson, Inc_ --.pdf")]
+    [InlineData("/B", "100% done..final.txt", "/B/100% done..final.txt")]
     public void Combine_Joins(string root, string rel, string expected) => Assert.Equal(expected, FtpsPaths.Combine(root, rel));
 
     [Theory]
@@ -36,6 +39,10 @@ public class FtpsPathTests
     [InlineData("a/./b")]
     [InlineData(@"a\b")]
     [InlineData("a/")]
+    // FluentFTP's control-char/newline sanitizer is off, so these must be rejected here (FTP command injection).
+    [InlineData("a\r\nDELE x")]
+    [InlineData("a\nb")]
+    [InlineData("a\0b")]
     public void Combine_RejectsEscapes(string rel) => Assert.Throws<IOException>(() => FtpsPaths.Combine("/B", rel));
 }
 

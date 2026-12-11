@@ -51,11 +51,14 @@ When you sign in, Google shows an "unverified app" warning. Click **Advanced**, 
 On the server machine (Docker and Tailscale installed):
 
 ```
-cd deploy
+# Pull access for the private image: a classic GitHub token with read:packages (see section 5, step 1)
+docker login ghcr.io -u <your-github-username>
+mkdir syzygy && cd syzygy
+# copy deploy/docker-compose.yml and deploy/.env.example from the repo into this folder
 cp .env.example .env
 # edit .env with your values (see section 6)
 sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
-docker compose up -d --build
+docker compose up -d
 ```
 
 Then open `http://<server>:8787` from any device on your tailnet, where `<server>` is the server's Tailscale name or IP (for example `http://100.64.0.1:8787`). Tailscale encrypts the connection, so no certificate is needed.
@@ -87,21 +90,18 @@ If the **Add** button is greyed out, the matching value (`MS_CLIENT_ID` or `GOOG
 
 ## 5. Deploy with Dockhand
 
-Dockhand can build and run Syzygy straight from the GitHub repo, and redeploy when you push changes.
+GitHub builds the server image automatically on every push (`ghcr.io/vijaypenmetsa2/syzygy:latest`), so Dockhand only has to pull it. No repo access or build step is needed.
 
-1. **Give Dockhand access to the private repo.** On GitHub go to **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**. Limit it to the `syzygy` repository with **Contents: Read-only**. Copy the token.
+1. **Let Dockhand pull the image.** The image is private, like the repo. On GitHub go to **Settings → Developer settings → Personal access tokens → Tokens (classic) → Generate new token (classic)**, tick only **read:packages**, and copy the token. (Fine-grained tokens don't work with the container registry.) In Dockhand, add a registry: **URL** `ghcr.io`, **username** your GitHub username, **password** the token.
+   *Alternative:* make the image public instead (GitHub → your profile → **Packages** → `syzygy` → **Package settings** → **Change visibility** → Public) and skip the registry login. The image contains only the compiled server, no secrets.
 2. **Prepare the mirror folder** on the server machine (skip if you won't use the mirror):
    ```
    sudo mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror
    ```
-3. In Dockhand, open **Stacks → Create → From Git**, and add the repository:
-   - **URL:** `https://github.com/vijaypenmetsa2/syzygy.git`
-   - **Authentication:** username = your GitHub username, password/token = the token from step 1.
-   - **Branch:** `main`
-   - **Compose path:** `deploy/docker-compose.yml`
-4. Add these **stack environment variables** (values from your notes): `SYZYGY_ADMIN_PASSWORD`, `MS_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BIND_ADDRESS`, `MIRROR_HOST_PATH` (e.g. `/srv/syzygy-mirror`). Do not put secrets in the repo.
-5. **Deploy.** The first deploy builds the image, which takes a few minutes. The container listens on host port **8787**, bound to `BIND_ADDRESS`.
-6. Optional: turn on auto-sync or the GitHub webhook in Dockhand so pushes to `main` redeploy automatically. The database survives redeploys because it lives in the `syzygy-data` volume.
+3. In Dockhand, **Stacks → Create**, name it `syzygy`, and paste the contents of [`deploy/docker-compose.yml`](../deploy/docker-compose.yml) as the compose file.
+4. Add these **stack environment variables** (values from your notes): `SYZYGY_ADMIN_PASSWORD`, `MS_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BIND_ADDRESS`, `MIRROR_HOST_PATH` (e.g. `/srv/syzygy-mirror`).
+5. **Deploy.** The container listens on host port **8787**, bound to `BIND_ADDRESS`.
+6. **Updating:** after a new push to `main` finishes building on GitHub (the repo's **Actions** tab), click **Pull / Redeploy** on the stack in Dockhand. The database survives because it lives in the `syzygy-data` volume.
 
 Check it works: open `http://<server>:8787` from a device on your tailnet. You should see the Syzygy sign-in page. If not, check the container's logs in Dockhand.
 

@@ -79,11 +79,29 @@ public static class Cf
         return results;
     }
 
-    static SafeHCFFILE Open(string path, bool write)
+    /// <summary>
+    /// CfOpenFileWithOplock returns a *protected* handle; the other Cf* calls need the Win32 handle behind it,
+    /// referenced for the duration of the call (passing the protected handle directly fails with "handle is invalid").
+    /// </summary>
+    sealed class Handle : IDisposable
     {
-        CfOpenFileWithOplock(path, write ? CF_OPEN_FILE_FLAGS.CF_OPEN_FILE_FLAG_WRITE_ACCESS : CF_OPEN_FILE_FLAGS.CF_OPEN_FILE_FLAG_NONE, out var h).ThrowIfFailed();
-        return h;
+        readonly SafeHCFFILE _protected;
+        public readonly HFILE Win32;
+        public Handle(string path, bool write)
+        {
+            CfOpenFileWithOplock(path, write ? CF_OPEN_FILE_FLAGS.CF_OPEN_FILE_FLAG_WRITE_ACCESS : CF_OPEN_FILE_FLAGS.CF_OPEN_FILE_FLAG_NONE, out _protected).ThrowIfFailed();
+            if (!CfReferenceProtectedHandle(_protected)) { _protected.Dispose(); throw new IOException($"Oplock broken while opening {path}"); }
+            Win32 = CfGetWin32HandleFromProtectedHandle(_protected);
+        }
+        public static implicit operator HFILE(Handle h) => h.Win32;
+        public void Dispose()
+        {
+            CfReleaseProtectedHandle(_protected);
+            _protected.Dispose();
+        }
     }
+
+    static Handle Open(string path, bool write) => new(path, write);
 
     /// <summary>True only for a placeholder that is currently in sync (no unsynced local changes).</summary>
     public static bool IsInSync(string path)

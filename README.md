@@ -16,21 +16,21 @@ Syzygy is a self-hosted sign-in broker for OneDrive and Google Drive, plus a Win
 ## Server setup
 
 1. Follow [docs/SETUP.md](docs/SETUP.md) to get a Tailscale HTTPS name and the Microsoft and Google credentials.
-2. Configure and start the container:
+2. Configure and start the container (or use **Dockhand**, see [docs/SETUP.md](docs/SETUP.md#5-deploy-with-dockhand)):
    ```
    cd deploy
    cp .env.example .env
    # edit .env with your values
-   mkdir -p data mirror && sudo chown -R 1654:1654 data mirror   # the container runs as uid 1654
+   mkdir -p /srv/syzygy-mirror && sudo chown -R 1654:1654 /srv/syzygy-mirror   # the container runs as uid 1654
    docker compose up -d --build
    ```
 3. Expose it on your tailnet:
    ```
-   tailscale serve --bg 8080
+   tailscale serve --bg 8787
    ```
 4. Open `SYZYGY_PUBLIC_URL` in a browser on a device in your tailnet and sign in with `SYZYGY_ADMIN_PASSWORD`.
 
-The compose file mounts `deploy/data` (database and keys) and `deploy/mirror`. Mirror target paths entered in the web UI must be under `/mirror`.
+The server listens on host port **8787** (localhost only). The database and keys live in the `syzygy-data` named volume; the mirror writes to `MIRROR_HOST_PATH`, which appears as `/mirror` inside the container — mirror target paths entered in the web UI must be under `/mirror`.
 
 ## Client setup
 

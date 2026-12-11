@@ -4,12 +4,23 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
-    # Localhost only. `tailscale serve` on the host proxies HTTPS from the tailnet to this port.
+    # Localhost only. `tailscale serve --bg 8787` on the host proxies HTTPS from the tailnet to this port.
     ports:
-      - "127.0.0.1:8080:8080"
-    env_file: .env
+      - "127.0.0.1:8787:8080"
+    # Values come from deploy/.env (docker compose CLI) or from Dockhand stack variables.
+    environment:
+      SYZYGY_PUBLIC_URL: ${SYZYGY_PUBLIC_URL}
+      SYZYGY_ADMIN_PASSWORD: ${SYZYGY_ADMIN_PASSWORD}
+      MS_CLIENT_ID: ${MS_CLIENT_ID:-}
+      MS_CLIENT_SECRET: ${MS_CLIENT_SECRET:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
     volumes:
-      # Database and encryption keys. The host folder must be writable by the container's uid 1654 (app).
-      - ./data:/data
-      # Mirror target. Mirror target paths entered in the web UI must be under /mirror.
-      - ./mirror:/mirror
+      # Database and encryption keys. A named volume, so it survives redeploys and needs no chown.
+      - syzygy-data:/data
+      # Mirror target. Mirror paths entered in the web UI must be under /mirror.
+      # The host folder must be writable by the container's uid 1654.
+      - ${MIRROR_HOST_PATH:-./mirror}:/mirror
+
+volumes:
+  syzygy-data:

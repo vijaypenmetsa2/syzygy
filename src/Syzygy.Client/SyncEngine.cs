@@ -20,6 +20,35 @@ public sealed class SyncEngine
 
     public AccountSync? FindAccount(string accountId) => _accounts.GetValueOrDefault(accountId);
 
+    /// <summary>At most this many write-path operations (uploads, moves, deletes) run at once across all accounts.</summary>
+    public readonly SemaphoreSlim WriteGate = new(4);
+
+    /// <summary>The account whose top-level folder contains <paramref name="rel"/>.</summary>
+    public AccountSync? FindAccountByPath(string rel)
+    {
+        var top = rel.Split('\\', 2)[0];
+        return _accounts.Values.FirstOrDefault(a => a.FolderName.Equals(top, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public int PendingUploads => _accounts.Values.Sum(a => a.Write.PendingUploads);
+    public string UploadSummary => PendingUploads is var n and > 0 ? $"Uploading {n} file{(n == 1 ? "" : "s")}" : "Up to date";
+
+    // ---- Cloud Files callbacks for placeholders the user renamed / deleted (called on the platform's thread: stay quick) ----
+
+    public void OnPlaceholderRenamed(byte[] identity, string srcNormalized, string dstNormalized)
+    {
+        if (Cf.ParseIdentity(identity) is not var (accountId, cloudId) || FindAccount(accountId) is not { } acct) return;
+        var src = WriteRules.RelUnder(Settings.SyncRootPath, srcNormalized);
+        if (src is null) return;
+        acct.Write.OnRenamed(cloudId, src, WriteRules.RelUnder(Settings.SyncRootPath, dstNormalized));
+    }
+
+    public void OnPlaceholderDeleted(byte[] identity, string normalizedPath)
+    {
+        if (Cf.ParseIdentity(identity) is not var (accountId, cloudId) || FindAccount(accountId) is not { } acct) return;
+        if (WriteRules.RelUnder(Settings.SyncRootPath, normalizedPath) is { } rel) acct.Write.OnDeleted(cloudId, rel);
+    }
+
     public IReadOnlyList<(string Name, string Status)> AccountStatuses() =>
         [.. _accounts.Values.OrderBy(a => a.FolderName).Select(a => (a.FolderName, a.Status))];
 

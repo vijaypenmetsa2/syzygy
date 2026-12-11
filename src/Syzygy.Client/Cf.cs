@@ -96,6 +96,63 @@ public static class Cf
         catch { return false; }
     }
 
+    const FileAttributes AttrRecall = (FileAttributes)(0x00040000 | 0x00400000); // RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+
+    /// <summary>Placeholders (and any other reparse point) carry the reparse attribute; plain files do not.</summary>
+    public static bool IsPlaceholder(FileAttributes a) => (a & FileAttributes.ReparsePoint) != 0;
+
+    /// <summary>Dehydrated or partially hydrated: cannot hold unsynced local edits.</summary>
+    public static bool IsDehydrated(FileAttributes a) => (a & AttrRecall) != 0;
+
+    /// <summary>The identity stored in a placeholder, or null (not a placeholder / unreadable / not ours).</summary>
+    public static (string AccountId, string CloudId)? ReadIdentity(string path)
+    {
+        const int size = 8192, lengthOffset = 56, identityOffset = 60; // CF_PLACEHOLDER_STANDARD_INFO layout
+        var buf = Marshal.AllocHGlobal(size);
+        try
+        {
+            using var h = Open(path, false);
+            CfGetPlaceholderInfo(h, CF_PLACEHOLDER_INFO_CLASS.CF_PLACEHOLDER_INFO_STANDARD, buf, size, out _).ThrowIfFailed();
+            var len = Marshal.ReadInt32(buf, lengthOffset);
+            if (len <= 0 || len > size - identityOffset) return null;
+            var bytes = new byte[len];
+            Marshal.Copy(buf + identityOffset, bytes, 0, len);
+            return ParseIdentity(bytes);
+        }
+        catch { return null; }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    /// <summary>Turns a plain file/folder into a placeholder keeping its data (not dehydrated), optionally marking it in sync.</summary>
+    public static void ConvertToPlaceholder(string path, string accountId, string cloudId, bool inSync)
+    {
+        var id = IdentityBytes(accountId, cloudId);
+        var p = Marshal.AllocHGlobal(id.Length);
+        try
+        {
+            Marshal.Copy(id, 0, p, id.Length);
+            using var h = Open(path, true);
+            CfConvertToPlaceholder(h, p, (uint)id.Length,
+                inSync ? CF_CONVERT_FLAGS.CF_CONVERT_FLAG_MARK_IN_SYNC : CF_CONVERT_FLAGS.CF_CONVERT_FLAG_NONE, out _, IntPtr.Zero).ThrowIfFailed();
+        }
+        finally { Marshal.FreeHGlobal(p); }
+    }
+
+    public static void SetInSync(string path, bool inSync)
+    {
+        using var h = Open(path, true);
+        long usn = 0;
+        CfSetInSyncState(h, inSync ? CF_IN_SYNC_STATE.CF_IN_SYNC_STATE_IN_SYNC : CF_IN_SYNC_STATE.CF_IN_SYNC_STATE_NOT_IN_SYNC,
+            CF_SET_IN_SYNC_FLAGS.CF_SET_IN_SYNC_FLAG_NONE, ref usn).ThrowIfFailed();
+    }
+
+    /// <summary>Placeholder -> plain file, keeping the data (must be hydrated).</summary>
+    public static void Revert(string path)
+    {
+        using var h = Open(path, true);
+        CfRevertPlaceholder(h, CF_REVERT_FLAGS.CF_REVERT_FLAG_NONE, IntPtr.Zero).ThrowIfFailed();
+    }
+
     public static bool IsPinned(string path)
     {
         try { return (File.GetAttributes(path) & AttrPinned) != 0; }

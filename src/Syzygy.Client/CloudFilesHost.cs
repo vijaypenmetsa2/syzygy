@@ -128,12 +128,19 @@ public static class CloudFilesHost
         if (hr.Failed) Log.Warn($"CfExecute({type}) failed: 0x{(int)hr:X8}");
     }
 
+    static byte[] Identity(in CF_CALLBACK_INFO info)
+    {
+        var id = new byte[info.FileIdentityLength];
+        if (id.Length > 0) Marshal.Copy(info.FileIdentity, id, 0, id.Length);
+        return id;
+    }
+
     static void OnDelete(in CF_CALLBACK_INFO info, in CF_CALLBACK_PARAMETERS p)
     {
         try
         {
             var own = IsOwn(info.NormalizedPath);
-            // write path: if (!own) queue DeleteAsync(cloudId) for the identity in info.FileIdentity (recycle bin), then ack.
+            if (!own) _engine?.OnPlaceholderDeleted(Identity(info), info.NormalizedPath); // only queues; the cloud call happens later
             Log.Info($"NOTIFY_DELETE {(own ? "(provider) " : "")}{info.NormalizedPath}");
             Ack(info, CF_OPERATION_TYPE.CF_OPERATION_TYPE_ACK_DELETE,
                 CF_OPERATION_PARAMETERS.Create(new CF_OPERATION_PARAMETERS.ACKDELETE { CompletionStatus = 0 }));
@@ -147,7 +154,7 @@ public static class CloudFilesHost
         {
             var target = p.Rename.TargetPath;
             var own = IsOwn(info.NormalizedPath) || IsOwn(target);
-            // write path: if (!own) queue MoveAsync(cloudId, newParent, newName) (or treat as an Office save-over) then ack.
+            if (!own) _engine?.OnPlaceholderRenamed(Identity(info), info.NormalizedPath, target);
             Log.Info($"NOTIFY_RENAME {(own ? "(provider) " : "")}{info.NormalizedPath} -> {target}");
             Ack(info, CF_OPERATION_TYPE.CF_OPERATION_TYPE_ACK_RENAME,
                 CF_OPERATION_PARAMETERS.Create(new CF_OPERATION_PARAMETERS.ACKRENAME { CompletionStatus = 0 }));

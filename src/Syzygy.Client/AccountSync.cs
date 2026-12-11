@@ -25,7 +25,54 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     string Full(string rel) => Path.Combine(SyncRoot, rel);
     string Label => $"{Info.Kind} {Info.Email}";
 
+    WriteSync? _write;
+    public WriteSync Write => LazyInitializer.EnsureInitialized(ref _write, () => new WriteSync(engine, this));
+
     public ItemRow? GetItem(string cloudId) => _items.GetValueOrDefault(cloudId);
+    public ItemRow? FindByPath(string rel) => _idByPath.TryGetValue(rel, out var id) ? _items.GetValueOrDefault(id) : null;
+
+    // ---- row updates for the write path (in memory + db; the poll thread uses Put/Commit itself) ----
+
+    public void SaveRow(ItemRow row)
+    {
+        Put(row, null);
+        engine.Db.Commit(Info.Id, [row], [], null);
+    }
+
+    /// <summary>Removes the row and, for folders, everything below it. Never touches a path another row has since taken over.</summary>
+    public void RemoveRow(string cloudId)
+    {
+        if (!_items.TryGetValue(cloudId, out var row)) return;
+        var gone = new List<ItemRow> { row };
+        if (row.IsFolder)
+        {
+            var prefix = row.RelPath + "\\";
+            gone.AddRange(_items.Values.Where(r => r.RelPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)));
+        }
+        foreach (var r in gone)
+        {
+            _items.TryRemove(r.CloudId, out _);
+            _idByPath.TryRemove(new KeyValuePair<string, string>(r.RelPath, r.CloudId));
+        }
+        engine.Db.Commit(Info.Id, [], gone.Select(r => r.CloudId), null);
+    }
+
+    /// <summary>Records a cloud move/rename done by the write path, rewriting the paths of everything below a folder.</summary>
+    public void ApplyMove(ItemRow to)
+    {
+        var changed = new List<ItemRow> { to };
+        if (_items.TryGetValue(to.CloudId, out var from) && from.IsFolder)
+        {
+            var prefix = from.RelPath + "\\";
+            changed.AddRange(_items.Values.Where(r => r.RelPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                .Select(r => r with { RelPath = to.RelPath + "\\" + r.RelPath[prefix.Length..] }));
+        }
+        foreach (var r in changed) Put(r, null);
+        engine.Db.Commit(Info.Id, changed, [], null);
+    }
+
+    /// <summary>Makes the next poll do a full listing, which restores any item whose local copy was moved away (conflicts).</summary>
+    public void RequestResync() => engine.Db.ClearCursor(Info.Id);
     ItemRow? Root => _items.Values.FirstOrDefault(r => r.ParentId is null);
 
     // ---------------------------------------------------------------- loop
@@ -33,6 +80,7 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     public async Task RunAsync(CancellationToken ct)
     {
         Reload();
+        _ = Task.Run(() => Write.RunAsync(ct));
         var failures = 0;
         while (!ct.IsCancellationRequested)
         {
@@ -203,7 +251,8 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     void Retry(CloudItem item, string why)
     {
         var attempts = _retry.TryGetValue(item.Id, out var r) ? r.Attempts + 1 : 1;
-        if (attempts > 5) { Log.Warn($"{Label}: giving up on '{item.Name}' ({why})"); return; } // write path: unsynced local edit -> conflict handling
+        // Giving up is safe for local edits: their upload carries the old version as If-Match and turns into a conflict copy.
+        if (attempts > 5) { Log.Warn($"{Label}: giving up on '{item.Name}' ({why})"); return; }
         Log.Warn($"{Label}: '{item.Name}' not applied ({why}); will retry");
         _retry[item.Id] = (item, attempts);
     }
@@ -239,6 +288,13 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         var row = w.Row;
         var change = Pure.Plan(ex, row);
         bool moved = false, updated = false;
+        // Never touch content (dehydrate/overwrite) while a local change to this item is queued or uploading.
+        if (change.HasFlag(Change.Content) && Write.IsBusy(row.CloudId, ex.RelPath))
+        {
+            change &= ~Change.Content;
+            row = row with { Version = ex.Version, Size = ex.Size };
+            Retry(w.Item, "local change pending upload");
+        }
 
         if (change.HasFlag(Change.Move))
         {
@@ -341,8 +397,13 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
                 }
                 else if (File.Exists(path))
                 {
-                    // write path: a not-in-sync file deleted remotely is a conflict (upload it as a new file instead).
-                    if (!Cf.IsInSync(path)) { Log.Warn($"{Label}: kept {path} (local changes, deleted in cloud)"); return false; }
+                    // Deleted in the cloud but edited locally: keep it and upload it as a new file (the row is dropped once that succeeds).
+                    if (!Cf.IsInSync(path))
+                    {
+                        Log.Warn($"{Label}: kept {path} (local changes, deleted in cloud)");
+                        Write.QueueUpload(r.RelPath, TimeSpan.Zero, r.CloudId, asNew: true);
+                        return false;
+                    }
                     File.Delete(path);
                 }
             }

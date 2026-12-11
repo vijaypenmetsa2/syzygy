@@ -23,11 +23,87 @@ public sealed class StateDb
               is_native INTEGER NOT NULL DEFAULT 0, web_url TEXT,
               PRIMARY KEY(account_id, cloud_id));
             CREATE TABLE IF NOT EXISTS cursors(account_id TEXT PRIMARY KEY, cursor TEXT);
-            -- write path: filled by the upload queue; unused by the read path.
+            -- write path queue (moves, deletes, re-uploads); plain uploads are rediscovered by the startup scan.
             CREATE TABLE IF NOT EXISTS pending_ops(
-              id INTEGER PRIMARY KEY AUTOINCREMENT, account_id TEXT NOT NULL, kind TEXT NOT NULL,
-              rel_path TEXT, cloud_id TEXT, payload TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_utc TEXT NOT NULL);
+              id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, kind TEXT NOT NULL,
+              rel_path TEXT, cloud_id TEXT, payload TEXT, attempts INTEGER NOT NULL DEFAULT 0, created_utc TEXT NOT NULL,
+              next_attempt_utc TEXT);
             """);
+        try { Exec(c, "ALTER TABLE pending_ops ADD COLUMN next_attempt_utc TEXT"); } catch (SqliteException) { } // db from before the write path
+        using var m = c.CreateCommand();
+        m.CommandText = "SELECT COALESCE(MAX(id),0) FROM pending_ops";
+        _opSeq = (long)m.ExecuteScalar()!;
+    }
+
+    long _opSeq;
+    /// <summary>Ids order the write queue across accounts; persisted ops keep theirs across restarts.</summary>
+    public long NextOpId() => Interlocked.Increment(ref _opSeq);
+
+    public sealed record OpRow(long Id, string Kind, string? RelPath, string? CloudId, string? Payload, int Attempts, DateTime NextAttemptUtc);
+
+    public void SaveOp(string accountId, OpRow o)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = """
+            INSERT OR REPLACE INTO pending_ops(id,account_id,kind,rel_path,cloud_id,payload,attempts,created_utc,next_attempt_utc)
+            VALUES($id,$a,$k,$r,$c,$p,$n,$t,$x)
+            """;
+        cmd.Parameters.AddWithValue("$id", o.Id);
+        cmd.Parameters.AddWithValue("$a", accountId);
+        cmd.Parameters.AddWithValue("$k", o.Kind);
+        cmd.Parameters.AddWithValue("$r", (object?)o.RelPath ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$c", (object?)o.CloudId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$p", (object?)o.Payload ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$n", o.Attempts);
+        cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("o"));
+        cmd.Parameters.AddWithValue("$x", o.NextAttemptUtc.ToString("o"));
+        cmd.ExecuteNonQuery();
+    }
+
+    public void UpdateOp(long id, int attempts, DateTime nextAttemptUtc)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "UPDATE pending_ops SET attempts=$n, next_attempt_utc=$x WHERE id=$id";
+        cmd.Parameters.AddWithValue("$n", attempts);
+        cmd.Parameters.AddWithValue("$x", nextAttemptUtc.ToString("o"));
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public void DeleteOp(long id)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM pending_ops WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.ExecuteNonQuery();
+    }
+
+    public List<OpRow> LoadOps(string accountId)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id,kind,rel_path,cloud_id,payload,attempts,next_attempt_utc FROM pending_ops WHERE account_id=$a ORDER BY id";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        using var r = cmd.ExecuteReader();
+        var list = new List<OpRow>();
+        while (r.Read())
+            list.Add(new OpRow(r.GetInt64(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                r.IsDBNull(4) ? null : r.GetString(4), r.GetInt32(5),
+                r.IsDBNull(6) ? DateTime.UtcNow : DateTime.Parse(r.GetString(6), null, System.Globalization.DateTimeStyles.RoundtripKind)));
+        return list;
+    }
+
+    /// <summary>Forces the next poll to do a full listing (used to restore the cloud copy after a conflict).</summary>
+    public void ClearCursor(string accountId)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "DELETE FROM cursors WHERE account_id=$a";
+        cmd.Parameters.AddWithValue("$a", accountId);
+        cmd.ExecuteNonQuery();
     }
 
     SqliteConnection Open()

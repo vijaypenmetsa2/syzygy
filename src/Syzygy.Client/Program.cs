@@ -47,6 +47,7 @@ sealed class TrayApp : ApplicationContext
     readonly NotifyIcon _tray;
     readonly StatusForm _form;
     readonly ToolStripMenuItem _pause = new("&Pause sync");
+    readonly System.Windows.Forms.Timer _tooltip = new() { Interval = 2000 };
 
     public TrayApp()
     {
@@ -70,6 +71,8 @@ sealed class TrayApp : ApplicationContext
         };
         _tray.DoubleClick += (_, _) => OpenFolder();
 
+        _tooltip.Tick += (_, _) => UpdateTooltip();
+        _tooltip.Start();
         _engine.Start();
         if (!_settings.IsPaired) ShowForm();
     }
@@ -91,12 +94,15 @@ sealed class TrayApp : ApplicationContext
     {
         _engine.Paused = !_engine.Paused;
         _pause.Text = _engine.Paused ? "&Resume sync" : "&Pause sync";
-        _tray.Text = _engine.Paused ? "Syzygy (paused)" : "Syzygy";
+        UpdateTooltip();
         Log.Activity(_engine.Paused ? "Sync paused" : "Sync resumed");
     }
 
+    void UpdateTooltip() => _tray.Text = _engine.Paused ? "Syzygy (paused)" : $"Syzygy: {_engine.UploadSummary}";
+
     void Quit()
     {
+        _tooltip.Stop();
         _tray.Visible = false;
         _engine.Stop();
         _tray.Dispose();

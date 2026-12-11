@@ -112,7 +112,7 @@ public sealed class StatusForm : Form
 
     void Refresh_()
     {
-        _status.Text = $"Status: {_engine.Status}";
+        _status.Text = $"Status: {_engine.Status} - {_engine.UploadSummary}";
         _accounts.BeginUpdate();
         _accounts.Items.Clear();
         foreach (var (name, st) in _engine.AccountStatuses()) _accounts.Items.Add(new ListViewItem([name, st]));

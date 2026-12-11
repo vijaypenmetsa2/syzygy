@@ -15,7 +15,7 @@ static class StatusModel
     public static Tone ToneOf(string status) =>
         status.StartsWith("Error") ? Tone.Error
         : status.StartsWith("Sign-in") || status.StartsWith("Paused") ? Tone.Warn
-        : status.StartsWith("Syncing") || status.StartsWith("Listing") || status.StartsWith("Starting") ? Tone.Busy
+        : status.StartsWith("Syncing") || status.StartsWith("Checking") || status.StartsWith("Applying") || status.StartsWith("Listing") || status.StartsWith("Starting") ? Tone.Busy
         : Tone.Ok;
 
     public static StatusSnapshot From(SyncEngine e)

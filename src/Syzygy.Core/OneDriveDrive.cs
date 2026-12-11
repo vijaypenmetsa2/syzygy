@@ -28,16 +28,19 @@ public sealed class OneDriveDrive(IAccessTokenSource tokens, HttpClient http) : 
 
     public async Task<CloudItem> GetRootAsync(CancellationToken ct) => Parse(await api.GetJsonAsync($"{Base}/root", ct));
 
-    public async Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct)
+    public Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct) => GetChangesAsync(cursor, null, ct);
+
+    /// <param name="onPage">Called after each page with the number of changes received so far.</param>
+    public async Task<ChangeSet> GetChangesAsync(string? cursor, Action<int>? onPage, CancellationToken ct)
     {
-        try { return await DeltaAsync(cursor ?? $"{Base}/root/delta", cursor is null, ct); }
+        try { return await DeltaAsync(cursor ?? $"{Base}/root/delta", cursor is null, onPage, ct); }
         catch (HttpRequestException ex) when (cursor is not null && ex.StatusCode == HttpStatusCode.Gone)
         {
-            return await DeltaAsync($"{Base}/root/delta", true, ct);
+            return await DeltaAsync($"{Base}/root/delta", true, onPage, ct);
         }
     }
 
-    async Task<ChangeSet> DeltaAsync(string url, bool full, CancellationToken ct)
+    async Task<ChangeSet> DeltaAsync(string url, bool full, Action<int>? onPage, CancellationToken ct)
     {
         var upserts = new Dictionary<string, CloudItem>();
         var deleted = new HashSet<string>();
@@ -61,6 +64,7 @@ public sealed class OneDriveDrive(IAccessTokenSource tokens, HttpClient http) : 
                     upserts[item.Id] = item;
                 }
             }
+            onPage?.Invoke(upserts.Count + deleted.Count);
             next = DriveUtil.Str(page, "@odata.nextLink");
             delta = DriveUtil.Str(page, "@odata.deltaLink") ?? delta;
         }

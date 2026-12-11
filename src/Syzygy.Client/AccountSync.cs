@@ -23,10 +23,21 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     public string FolderName => Pure.SanitizeName($"{(Info.Kind == ProviderKind.OneDrive ? "OneDrive" : "Google Drive")} - {Info.Email}");
     string SyncRoot => engine.Settings.SyncRootPath;
     string Full(string rel) => Path.Combine(SyncRoot, rel);
+    string Provider => Info.Kind == ProviderKind.OneDrive ? "OneDrive" : "Google Drive";
     string Label => $"{Info.Kind} {Info.Email}";
 
     WriteSync? _write;
     public WriteSync Write => LazyInitializer.EnsureInitialized(ref _write, () => new WriteSync(engine, this));
+
+    // Files whose hydration hit "deleted in the cloud" since the last poll; they also cut the poll delay short.
+    int _skippedDeleted;
+    readonly SemaphoreSlim _wake = new(0, 1);
+
+    public void NoteDeletedInCloud()
+    {
+        Interlocked.Increment(ref _skippedDeleted);
+        try { _wake.Release(); } catch (SemaphoreFullException) { }
+    }
 
     public ItemRow? GetItem(string cloudId) => _items.GetValueOrDefault(cloudId);
     public ItemRow? FindByPath(string rel) => _idByPath.TryGetValue(rel, out var id) ? _items.GetValueOrDefault(id) : null;
@@ -82,14 +93,20 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         Reload();
         _ = Task.Run(() => Write.RunAsync(ct));
         var failures = 0;
+        var pollStart = DateTime.UtcNow;
         while (!ct.IsCancellationRequested)
         {
             try
             {
                 if (engine.Paused) { Status = "Paused"; await Task.Delay(500, ct); continue; }
+                while (_wake.CurrentCount > 0) _wake.Wait(0);
+                pollStart = DateTime.UtcNow;
+                Status = Feedback.Checking(0);
                 await PollOnceAsync(ct);
                 failures = 0;
                 Status = $"Up to date ({DateTime.Now:HH:mm:ss})";
+                if (Interlocked.Exchange(ref _skippedDeleted, 0) is > 0 and var skipped)
+                    Log.Activity($"{Label}: {Feedback.SkippedDeleted(skipped, Provider)}");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (ReauthRequiredException ex)
@@ -107,7 +124,13 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
                 await Task.Delay(TimeSpan.FromSeconds(Math.Min(60, 5 * Math.Pow(2, Math.Min(failures, 4)))), ct).ContinueWith(_ => { });
                 continue;
             }
-            await Task.Delay(TimeSpan.FromSeconds(engine.Settings.PollIntervalSeconds), ct).ContinueWith(_ => { });
+            try
+            {
+                // A wake-up (placeholder deleted in the cloud) ends the wait early, but never sooner than 5 s after the poll began.
+                if (await _wake.WaitAsync(TimeSpan.FromSeconds(engine.Settings.PollIntervalSeconds), ct))
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Max(0, 5 - (DateTime.UtcNow - pollStart).TotalSeconds)), ct);
+            }
+            catch (OperationCanceledException) { }
         }
     }
 
@@ -119,11 +142,19 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         if (cursor is null) cursor = await FirstSyncAsync(ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
-        var cs = await Drive.GetChangesAsync(cursor, timeout.Token);
+        Action<int> onPage = n => Status = Feedback.Checking(n);
+        var cs = Drive switch
+        {
+            OneDriveDrive d => await d.GetChangesAsync(cursor, onPage, timeout.Token),
+            GoogleDrive g => await g.GetChangesAsync(cursor, onPage, timeout.Token),
+            _ => await Drive.GetChangesAsync(cursor, timeout.Token),
+        };
         if (cs.FullResync || cs.Upserts.Count > 0 || cs.DeletedIds.Count > 0 || _retry.Count > 0 || cs.Cursor != cursor)
         {
-            Status = cs.FullResync ? "Syncing (full listing)" : "Syncing";
-            try { Apply(cs, cs.Cursor); }
+            var total = cs.Upserts.Count + cs.DeletedIds.Count;
+            if (total >= 1000) Log.Activity($"{Label}: {Feedback.LargeChangeSet(total, Provider)}");
+            Status = Feedback.Applying(0, total);
+            try { Apply(cs, cs.Cursor, new ApplyProgress(s => Status = s, total).Report); }
             catch { Reload(); throw; } // memory may be ahead of the db: rebuild from the committed state
         }
     }
@@ -190,8 +221,9 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         return cursor0;
     }
 
-    void Apply(ChangeSet cs, string? cursorToSave)
+    void Apply(ChangeSet cs, string? cursorToSave, Action<int>? progress = null)
     {
+        var done = 0;
         var dirty = new Dictionary<string, ItemRow>();
         var removed = new HashSet<string>();
         int created = 0, updated = 0, moved = 0, deleted = 0;
@@ -203,8 +235,13 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
             var keep = cs.Upserts.Select(i => i.Id).ToHashSet();
             foreach (var r in _items.Values) if (r.ParentId is not null && !keep.Contains(r.CloudId)) toDelete.Add(r.CloudId);
         }
+        // Index children once: DeleteSubtree used to scan every row per deleted item (quadratic on big deletes).
+        var kids = (toDelete.Count == 0 ? [] : _items.Values.Where(r => r.ParentId is not null)).ToLookup(r => r.ParentId!);
         foreach (var id in toDelete.Where(_items.ContainsKey).OrderByDescending(id => _items[id].RelPath.Length).ToList())
-            if (_items.TryGetValue(id, out var row) && row.ParentId is not null) deleted += DeleteSubtree(row, dirty, removed);
+        {
+            if (_items.TryGetValue(id, out var row) && row.ParentId is not null) deleted += DeleteSubtree(row, kids, dirty, removed);
+            progress?.Invoke(++done);
+        }
 
         // 2. plan upserts (parents first, as the contract guarantees), newest data per id wins
         var incoming = new Dictionary<string, CloudItem>();
@@ -233,6 +270,8 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
         {
             if (batch.Count == 0) return;
             created += CreateBatch(batch, dirty);
+            done += batch.Count;
+            progress?.Invoke(done);
             batch.Clear();
         }
         foreach (var w in work.OrderBy(w => w.Depth).ThenBy(w => w.ParentRel, StringComparer.OrdinalIgnoreCase).ThenBy(w => w.IsCreate))
@@ -244,6 +283,7 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
                 continue;
             }
             Flush();
+            progress?.Invoke(++done);
             var (didMove, didUpdate) = ApplyExisting(w, dirty);
             if (didMove) moved++;
             if (didUpdate) updated++;
@@ -403,12 +443,16 @@ public sealed class AccountSync(SyncEngine engine, AccountInfo info, ICloudDrive
     }
 
     /// <summary>Deletes the item and everything below it locally. Unsynced local files and non-empty folders are kept.</summary>
-    int DeleteSubtree(ItemRow root, Dictionary<string, ItemRow> dirty, HashSet<string> removed)
+    int DeleteSubtree(ItemRow root, ILookup<string, ItemRow> kids, Dictionary<string, ItemRow> dirty, HashSet<string> removed)
     {
-        var prefix = root.RelPath + "\\";
-        var victims = _items.Values
-            .Where(r => r.CloudId == root.CloudId || r.RelPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(r => r.RelPath.Length).ToList();
+        var victims = new List<ItemRow>();
+        var stack = new Stack<ItemRow>([root]);
+        while (stack.TryPop(out var r))
+        {
+            victims.Add(r);
+            if (r.IsFolder) foreach (var k in kids[r.CloudId]) if (_items.ContainsKey(k.CloudId)) stack.Push(k);
+        }
+        victims.Sort((a, b) => b.RelPath.Length.CompareTo(a.RelPath.Length));
         var n = 0;
         foreach (var v in victims)
         {

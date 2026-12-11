@@ -214,6 +214,7 @@ public static class CloudFilesHost
         var end = chunks.Count > 0 ? chunks[^1].Offset + chunks[^1].Length : 0;
         GCHandle pin = default;
         var gated = false;
+        AccountSync? account = null;
         try
         {
             if (chunks.Count == 0) return;
@@ -223,7 +224,7 @@ public static class CloudFilesHost
             var buffer = new byte[Pure.MaxChunk];
             pin = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             var (accountId, cloudId) = Cf.ParseIdentity(req.Identity) ?? throw new InvalidOperationException("Unknown file identity");
-            var account = _engine?.FindAccount(accountId) ?? throw new InvalidOperationException($"Account {accountId} not active");
+            account = _engine?.FindAccount(accountId) ?? throw new InvalidOperationException($"Account {accountId} not active");
             var item = account.GetItem(cloudId) ?? throw new InvalidOperationException("Item not in state db");
 
             Stream src;
@@ -254,8 +255,17 @@ public static class CloudFilesHost
         }
         catch (Exception ex)
         {
-            Log.Error($"Hydration failed for {req.Path}", ex);
-            Log.Activity($"Download failed: {Path.GetFileName(req.Path)}");
+            if (Feedback.IsNotFound(ex) && account is not null)
+            {
+                // Deleted in the cloud: the next poll removes the placeholder, so don't call it a download failure.
+                Log.Warn($"Hydration skipped, deleted in cloud: {req.Path}");
+                account.NoteDeletedInCloud();
+            }
+            else
+            {
+                Log.Error($"Hydration failed for {req.Path}", ex);
+                Log.ActivityLimited($"Download failed: {Path.GetFileName(req.Path)}", "download-failed");
+            }
             try { Transfer(req, next, end - next, IntPtr.Zero, unchecked((int)0xC0000001) /* STATUS_UNSUCCESSFUL */); }
             catch (Exception ex2) { Log.Error("Failed to report hydration error", ex2); }
         }

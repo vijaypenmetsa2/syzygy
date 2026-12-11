@@ -36,7 +36,10 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
         return root with { ParentId = null };
     }
 
-    public async Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct)
+    public Task<ChangeSet> GetChangesAsync(string? cursor, CancellationToken ct) => GetChangesAsync(cursor, null, ct);
+
+    /// <param name="onPage">Called after each page with the number of changes received so far.</param>
+    public async Task<ChangeSet> GetChangesAsync(string? cursor, Action<int>? onPage, CancellationToken ct)
     {
         var upserts = new Dictionary<string, CloudItem>();
         var deleted = new HashSet<string>();
@@ -51,6 +54,7 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
                 var res = await api.GetJsonAsync($"{Base}/files?q={Esc("trashed=false")}&pageSize=1000&fields={Esc($"nextPageToken,files({Fields})")}"
                     + (page is null ? "" : $"&pageToken={Esc(page)}"), ct);
                 foreach (var f in res.GetProperty("files").EnumerateArray().Select(Parse)) upserts[f.Id] = f;
+                onPage?.Invoke(upserts.Count);
                 page = DriveUtil.Str(res, "nextPageToken");
             } while (page != null);
         }
@@ -81,6 +85,7 @@ public sealed class GoogleDrive(IAccessTokenSource tokens, HttpClient http) : IC
                         upserts[id] = item;
                     }
                 }
+                onPage?.Invoke(upserts.Count + deleted.Count);
                 newCursor = DriveUtil.Str(res, "newStartPageToken") ?? newCursor;
                 page = DriveUtil.Str(res, "nextPageToken");
             }

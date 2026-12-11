@@ -170,3 +170,52 @@ public class PureTests
         Assert.Equal(Change.None, Pure.Plan(Row("a\\x", folder: true), Row("a\\x", ver: "9", folder: true)));
     }
 }
+
+public class FeedbackTests
+{
+    [Fact]
+    public void StatusText()
+    {
+        Assert.Equal("Checking for changes… 12,345 received", Feedback.Checking(12345).Replace('\u00A0', ' '));
+        Assert.Equal("Checking for changes…", Feedback.Checking(0));
+        Assert.Equal("Applying 5 of 23,456 changes…", Feedback.Applying(5, 23456).Replace('\u00A0', ' '));
+        Assert.Equal("Skipped 1 file already deleted in OneDrive", Feedback.SkippedDeleted(1, "OneDrive"));
+        Assert.Equal("Skipped 205 files already deleted in OneDrive", Feedback.SkippedDeleted(205, "OneDrive"));
+    }
+
+    [Fact]
+    public void Classification()
+    {
+        Assert.True(Feedback.IsNotFound(new HttpRequestException("x", null, System.Net.HttpStatusCode.NotFound)));
+        Assert.False(Feedback.IsNotFound(new HttpRequestException("x", null, System.Net.HttpStatusCode.Forbidden)));
+        Assert.True(Feedback.IsExpectedHttp(new HttpRequestException("x", null, System.Net.HttpStatusCode.TooManyRequests)));
+        Assert.False(Feedback.IsExpectedHttp(new HttpRequestException("x", null, System.Net.HttpStatusCode.InternalServerError)));
+        Assert.False(Feedback.IsExpectedHttp(new InvalidOperationException()));
+    }
+
+    [Fact]
+    public void RateLimiterCollapsesRepeats()
+    {
+        var t = new DateTime(2026, 1, 1);
+        var rl = new RateLimiter(TimeSpan.FromSeconds(10), () => t);
+        Assert.Equal("a", rl.Offer("a"));
+        Assert.Null(rl.Offer("a"));
+        Assert.Null(rl.Offer("a"));
+        Assert.Equal("b", rl.Offer("b")); // different key is independent
+        t = t.AddSeconds(11);
+        Assert.Equal("a (and 2 more)", rl.Offer("a"));
+        t = t.AddSeconds(11);
+        Assert.Equal("a", rl.Offer("a"));
+    }
+
+    [Fact]
+    public void ApplyProgressThrottles()
+    {
+        long now = 0;
+        var seen = new List<string>();
+        var p = new ApplyProgress(seen.Add, 10, 250, () => now);
+        p.Report(1); now = 100; p.Report(2); now = 300; p.Report(3); p.Report(10);
+        Assert.Equal(3, seen.Count); // 1, 3, and the final 10
+        Assert.Contains("10 of 10", seen[^1]);
+    }
+}

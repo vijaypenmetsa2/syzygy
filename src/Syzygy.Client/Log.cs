@@ -11,7 +11,17 @@ public static class Log
 
     public static void Info(string msg) => Write("INFO", msg);
     public static void Warn(string msg) => Write("WARN", msg);
-    public static void Error(string msg, Exception? ex = null) => Write("ERROR", ex is null ? msg : $"{msg}: {ex}");
+    // Expected HTTP failures (404/403/429) are one line; everything else keeps its stack trace.
+    public static void Error(string msg, Exception? ex = null) =>
+        Write(Feedback.IsExpectedHttp(ex) ? "WARN" : "ERROR", ex is null ? msg : $"{msg}: {(Feedback.IsExpectedHttp(ex) ? ex.Message : ex.ToString())}");
+
+    static readonly RateLimiter ActivityLimiter = new(TimeSpan.FromSeconds(10));
+
+    /// <summary>Like <see cref="Activity"/>, but repeats of the same key within 10 s collapse into "(and N more)" on the next one.</summary>
+    public static void ActivityLimited(string msg, string? key = null)
+    {
+        if (ActivityLimiter.Offer(msg, key) is { } m) Activity(m);
+    }
 
     /// <summary>Logs and also shows in the status window's activity list.</summary>
     public static void Activity(string msg)

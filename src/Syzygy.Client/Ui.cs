@@ -326,13 +326,18 @@ sealed class AccountList : Control
 
     public void Set(AccountRow[] rows)
     {
-        if (rows.SequenceEqual(_rows)) return;
-        var resize = Math.Max(1, rows.Length) != Math.Max(1, _rows.Length);
+        if (rows.SequenceEqual(_rows) && Height == WantedHeight) return;
         _rows = rows;
         AccessibleDescription = string.Join("; ", rows.Select(r => $"{r.Email}, {r.Status}"));
-        if (resize) { MinimumSize = new Size(0, Math.Max(1, rows.Length) * RowH); Height = MinimumSize.Height; }
+        Fit();
         Invalidate();
     }
+
+    // Always size to the rows (at least one, for the empty message); comparing row counts missed the 0 -> 1 case.
+    int WantedHeight => Math.Max(1, _rows.Length) * RowH;
+    void Fit() { if (Height != WantedHeight) { MinimumSize = new Size(0, WantedHeight); Height = WantedHeight; } }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Fit(); }
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); Fit(); }
 
     protected override void OnPaint(PaintEventArgs e)
     {

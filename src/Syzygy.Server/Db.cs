@@ -48,6 +48,21 @@ public sealed class Db
         return cmd.ExecuteNonQuery();
     }
 
+    /// <summary>Runs all statements atomically.</summary>
+    public void Transaction(IEnumerable<(string Sql, (string, object?)[] P)> stmts)
+    {
+        using var c = new SqliteConnection(_cs);
+        c.Open();
+        using var tx = c.BeginTransaction();
+        foreach (var (sql, p) in stmts)
+        {
+            using var cmd = Cmd(c, sql, p);
+            cmd.Transaction = tx;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     public List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string, object?)[] p)
     {
         using var c = new SqliteConnection(_cs);

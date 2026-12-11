@@ -30,7 +30,7 @@ builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(cfg.DataDir, "keys")));
 builder.Services.AddSingleton<Accounts>().AddSingleton<Devices>().AddSingleton<MirrorJobs>();
 builder.Services.AddSingleton(sp => new OAuthClient(cfg, new HttpClient()));
-builder.Services.AddSingleton<TokenService>();
+builder.Services.AddSingleton<TokenService>().AddSingleton<Mirror>().AddHostedService<MirrorWorker>();
 builder.Services.AddSingleton(new FailureLimiter(5, TimeSpan.FromMinutes(10))); // keys are prefixed per use (login:/pair:) so they do not block each other
 builder.Services.AddAntiforgery();
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));

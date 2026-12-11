@@ -483,3 +483,8 @@ $RECYCLE.BIN/
 
 # local dev data
 .localdata/
+
+dist/
+deploy/.env
+deploy/data/
+deploy/mirror/

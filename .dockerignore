@@ -1,0 +1,9 @@
+**/bin
+**/obj
+.localdata
+.git
+tests
+deploy/data
+deploy/mirror
+deploy/.env
+dist

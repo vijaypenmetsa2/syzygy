@@ -1,0 +1,15 @@
+services:
+  syzygy:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    # Localhost only. `tailscale serve` on the host proxies HTTPS from the tailnet to this port.
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file: .env
+    volumes:
+      # Database and encryption keys. The host folder must be writable by the container's uid 1654 (app).
+      - ./data:/data
+      # Mirror target. Mirror target paths entered in the web UI must be under /mirror.
+      - ./mirror:/mirror

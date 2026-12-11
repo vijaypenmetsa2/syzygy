@@ -1,0 +1,61 @@
+using Microsoft.Data.Sqlite;
+
+namespace Syzygy.Server;
+
+public sealed class Db
+{
+    readonly string _cs;
+
+    public Db(string dataDir)
+    {
+        Directory.CreateDirectory(dataDir);
+        _cs = new SqliteConnectionStringBuilder { DataSource = Path.Combine(dataDir, "syzygy.db") }.ToString();
+        Exec("PRAGMA journal_mode=WAL");
+        Exec("""
+            CREATE TABLE IF NOT EXISTS accounts(
+              id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, email TEXT NOT NULL,
+              refresh_token_enc TEXT NOT NULL, created_utc TEXT NOT NULL,
+              reauth_required INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS devices(
+              id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+              created_utc TEXT NOT NULL, last_seen_utc TEXT);
+            CREATE TABLE IF NOT EXISTS pairing_codes(code TEXT PRIMARY KEY, expires_utc TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS mirror_jobs(
+              account_id TEXT PRIMARY KEY, target_path TEXT NOT NULL, interval_minutes INTEGER NOT NULL,
+              enabled INTEGER NOT NULL, cursor TEXT, last_run_utc TEXT, last_status TEXT,
+              due INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS mirror_items(
+              account_id TEXT NOT NULL, cloud_id TEXT NOT NULL, rel_path TEXT NOT NULL, version TEXT,
+              is_folder INTEGER NOT NULL, PRIMARY KEY(account_id, cloud_id));
+            """);
+    }
+
+    public static string Now() => DateTime.UtcNow.ToString("o");
+
+    SqliteCommand Cmd(SqliteConnection c, string sql, (string, object?)[] p)
+    {
+        var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        foreach (var (k, v) in p) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
+        return cmd;
+    }
+
+    public int Exec(string sql, params (string, object?)[] p)
+    {
+        using var c = new SqliteConnection(_cs);
+        c.Open();
+        using var cmd = Cmd(c, sql, p);
+        return cmd.ExecuteNonQuery();
+    }
+
+    public List<T> Query<T>(string sql, Func<SqliteDataReader, T> map, params (string, object?)[] p)
+    {
+        using var c = new SqliteConnection(_cs);
+        c.Open();
+        using var cmd = Cmd(c, sql, p);
+        using var r = cmd.ExecuteReader();
+        var list = new List<T>();
+        while (r.Read()) list.Add(map(r));
+        return list;
+    }
+}

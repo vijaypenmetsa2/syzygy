@@ -1,0 +1,54 @@
+namespace Syzygy.Client;
+
+/// <summary>Simple rolling file log plus an in-memory "recent activity" list for the UI. Never pass tokens here.</summary>
+public static class Log
+{
+    const long MaxBytes = 1_000_000;
+    static readonly object Gate = new();
+    static readonly string Dir = Path.Combine(AppPaths.DataDir, "logs");
+    static readonly string FilePath = Path.Combine(Dir, "client.log");
+    static readonly LinkedList<string> Recent = new();
+
+    public static void Info(string msg) => Write("INFO", msg);
+    public static void Warn(string msg) => Write("WARN", msg);
+    public static void Error(string msg, Exception? ex = null) => Write("ERROR", ex is null ? msg : $"{msg}: {ex}");
+
+    /// <summary>Logs and also shows in the status window's activity list.</summary>
+    public static void Activity(string msg)
+    {
+        Write("INFO", msg);
+        lock (Gate)
+        {
+            Recent.AddFirst($"{DateTime.Now:HH:mm:ss}  {msg}");
+            if (Recent.Count > 200) Recent.RemoveLast();
+        }
+    }
+
+    public static string[] RecentActivity()
+    {
+        lock (Gate) return [.. Recent];
+    }
+
+    static void Write(string level, string msg)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                if (File.Exists(FilePath) && new FileInfo(FilePath).Length > MaxBytes)
+                {
+                    File.Move(FilePath, FilePath + ".1", overwrite: true);
+                }
+                File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} {level} {msg}{Environment.NewLine}");
+            }
+            catch { /* logging must never break the app */ }
+        }
+    }
+}
+
+public static class AppPaths
+{
+    public static readonly string DataDir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Syzygy");
+}

@@ -6,6 +6,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Syzygy.Core.Tests/Syzygy.Core.Tests.csproj" />
+    <Project Path="tests/Syzygy.Client.Tests/Syzygy.Client.Tests.csproj" />
     <Project Path="tests/Syzygy.Server.Tests/Syzygy.Server.Tests.csproj" />
   </Folder>
 </Solution>
